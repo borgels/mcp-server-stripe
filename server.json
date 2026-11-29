@@ -1,10 +1,10 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.borgels/mcp-server-example",
-  "title": "Example",
-  "description": "Unofficial MCP server for the Example API.",
+  "name": "io.github.borgels/mcp-server-stripe",
+  "title": "Stripe",
+  "description": "Unofficial MCP server for the Stripe API.",
   "repository": {
-    "url": "https://github.com/borgels/mcp-server-example",
+    "url": "https://github.com/borgels/mcp-server-stripe",
     "source": "github"
   },
   "version": "0.5.0",
@@ -12,7 +12,7 @@
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "mcp-server-example",
+      "identifier": "mcp-server-stripe",
       "version": "0.5.0",
       "runtimeHint": "npx",
       "transport": {
@@ -20,29 +20,29 @@
       },
       "environmentVariables": [
         {
-          "name": "EXAMPLE_API_KEY",
-          "description": "API key for the Example API.",
+          "name": "STRIPE_API_KEY",
+          "description": "API key for the Stripe API.",
           "isRequired": true,
           "isSecret": true
         },
         {
-          "name": "EXAMPLE_BASE_URL",
-          "description": "Base URL of the Example API.",
+          "name": "STRIPE_BASE_URL",
+          "description": "Base URL of the Stripe API.",
           "isRequired": true,
           "placeholder": "https://api.vendor.test/v1"
         },
         {
-          "name": "EXAMPLE_ENABLE_WRITES",
+          "name": "STRIPE_ENABLE_WRITES",
           "description": "Enable the write tools.",
           "format": "boolean",
           "default": "false"
         },
         {
-          "name": "EXAMPLE_DISABLED_TOOLS",
+          "name": "STRIPE_DISABLED_TOOLS",
           "description": "Comma-separated tool names to disable."
         },
         {
-          "name": "EXAMPLE_AUDIT_LOG",
+          "name": "STRIPE_AUDIT_LOG",
           "description": "Path of the JSONL audit log. Write tools refuse to run if it cannot be written.",
           "format": "filepath"
         }

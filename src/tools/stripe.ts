@@ -5,14 +5,14 @@ import {
   UNTRUSTED_CONTENT_NOTE,
   UNTRUSTED_RESULT_NOTE,
   WRITE_TOOL_ANNOTATIONS,
-} from '../example/annotations.js';
-import { assertAuditLogWritable, auditTarget, newRequestId, writeAuditEvent } from '../example/audit.js';
-import { readOnlyClient, type UpstreamClient } from '../example/client.js';
+} from '../stripe/annotations.js';
+import { assertAuditLogWritable, auditTarget, newRequestId, writeAuditEvent } from '../stripe/audit.js';
+import { readOnlyClient, type UpstreamClient } from '../stripe/client.js';
 import type { ActAs } from '../act-as.js';
 import { formatUnknownError, type SecretRedactor } from '../errors.js';
-import { getInvoice, invoiceOutputShape } from '../example/invoices.js';
-import { createItem, getItem } from '../example/items.js';
-import { checkInputPolicy, checkToolPolicy, isToolDisabled, redactInScope, runInCallScope, validatePolicyConfig } from '../example/policy.js';
+import { getInvoice, invoiceOutputShape } from '../stripe/invoices.js';
+import { createItem, getItem } from '../stripe/items.js';
+import { checkInputPolicy, checkToolPolicy, isToolDisabled, redactInScope, runInCallScope, validatePolicyConfig } from '../stripe/policy.js';
 
 const MAX_ID_LENGTH = 200;
 const idSchema = z.string().trim().min(1).max(MAX_ID_LENGTH);
@@ -31,7 +31,7 @@ export interface UpstreamOperation {
   path: string;
 }
 
-/** A client that carries the redactor of its instance (ExampleClient does). */
+/** A client that carries the redactor of its instance (StripeClient does). */
 export interface RedactingClient extends UpstreamClient {
   readonly redactor: SecretRedactor;
 }
@@ -41,7 +41,7 @@ export interface RedactingClient extends UpstreamClient {
  * point: same input schema, same handler, same policy and audit path.
  */
 export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
-  /** MCP tool name (`example_*`). The gateway exposes it without the prefix. */
+  /** MCP tool name (`stripe_*`). The gateway exposes it without the prefix. */
   name: string;
   title: string;
   description: string;
@@ -50,7 +50,7 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
   inputSchema: z.ZodObject;
   /**
    * The fixed form of the tool's answer (MCP outputSchema), when it has one: the handler maps the vendor's response
-   * into exactly this shape (src/example/invoices.ts has the conventions for amounts and dates). Declared on the MCP
+   * into exactly this shape (src/stripe/invoices.ts has the conventions for amounts and dates). Declared on the MCP
    * server's tool and in the gateway catalog; an answer that does not fit is never refused, it goes on as text only
    * (mcpToolResult). Leave it out for a tool that passes the vendor's data on as it is.
    */
@@ -90,10 +90,10 @@ function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>,
   } as unknown as ToolDefinition;
 }
 
-export const EXAMPLE_TOOLS: ToolDefinition[] = [
+export const STRIPE_TOOLS: ToolDefinition[] = [
   defineTool({
-    name: 'example_get_item',
-    title: 'Get Item (Example)',
+    name: 'stripe_get_item',
+    title: 'Get Item (Stripe)',
     description: 'Fetch one item by id, optionally with its history.',
     inputShape: {
       itemId: idSchema.describe('Item id.'),
@@ -109,8 +109,8 @@ export const EXAMPLE_TOOLS: ToolDefinition[] = [
     handler: async (client, input) => getItem(client, input),
   }),
   defineTool({
-    name: 'example_get_invoice',
-    title: 'Get Invoice (Example)',
+    name: 'stripe_get_invoice',
+    title: 'Get Invoice (Stripe)',
     description: 'Fetch one invoice by id: number, dates, currency and total, in a fixed form.',
     inputShape: {
       invoiceId: idSchema.describe('Invoice id.'),
@@ -123,8 +123,8 @@ export const EXAMPLE_TOOLS: ToolDefinition[] = [
     handler: async (client, input) => getInvoice(client, input),
   }),
   defineTool({
-    name: 'example_create_item',
-    title: 'Create Item (Example)',
+    name: 'stripe_create_item',
+    title: 'Create Item (Stripe)',
     description:
       'Create a new item. Requires write access on this instance; confirm with the user before creating.',
     inputShape: {
@@ -140,12 +140,12 @@ export const EXAMPLE_TOOLS: ToolDefinition[] = [
 ];
 
 export function findTool(name: string): ToolDefinition | undefined {
-  return EXAMPLE_TOOLS.find(tool => tool.name === name);
+  return STRIPE_TOOLS.find(tool => tool.name === name);
 }
 
 /** Validate the tool policy environment. Cheap; runs for every server instance. */
 export function validateToolConfig(): void {
-  validatePolicyConfig(EXAMPLE_TOOLS.map(tool => tool.name));
+  validatePolicyConfig(STRIPE_TOOLS.map(tool => tool.name));
 }
 
 /**
@@ -159,9 +159,9 @@ export function validateStartupConfig(): void {
   assertAuditLogWritable();
 }
 
-/** Tools enabled on this instance (EXAMPLE_DISABLED_TOOLS removes them entirely). */
+/** Tools enabled on this instance (STRIPE_DISABLED_TOOLS removes them entirely). */
 export function enabledTools(): ToolDefinition[] {
-  return EXAMPLE_TOOLS.filter(tool => !isToolDisabled(tool.name));
+  return STRIPE_TOOLS.filter(tool => !isToolDisabled(tool.name));
 }
 
 export function registerTools(server: McpServer, client: RedactingClient): void {

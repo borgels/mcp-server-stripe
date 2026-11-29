@@ -8,12 +8,12 @@
   Schema with an object root, `format` dropped), and a successful call returns
   its data as `structuredContent` in that form. Over MCP an answer that does
   not fit is never refused: it goes on as text only behind a note that the
-  call succeeded, marked as an error for the protocol only. New example tool
-  `example_get_invoice` shows the conventions (amounts as decimal strings with
+  call succeeded, marked as an error for the protocol only. New stripe tool
+  `stripe_get_invoice` shows the conventions (amounts as decimal strings with
   two decimals and an ISO 4217 code, `null` rather than rounded, integers in
   minor units for other currencies; dates ISO 8601, `null` for a value not
   given), in
-  `src/example/invoices.ts`, with tests in `test/output-schema.test.ts`.
+  `src/stripe/invoices.ts`, with tests in `test/output-schema.test.ts`.
 
 ## 0.4.0
 
@@ -137,7 +137,7 @@
 - `nestedFailureText(error)` for failures kept inside an otherwise returned
   result (the HTTP status or a fixed text), used by `get_item` with the new
   `includeHistory`.
-- No upstream text in errors: `ExampleHttpError` keeps only the status, our
+- No upstream text in errors: `StripeHttpError` keeps only the status, our
   hint and a parsed Retry-After (the body is discarded unread; `payload` and
   `errorCode` are gone), a redirect error does not quote the `Location`, a
   network error names only a system error code, and audit records carry no
@@ -146,39 +146,39 @@
   it of 6 characters or more. Configuration errors no longer quote the
   rejected value.
 
-- `./gateway`: `createExampleGateway` takes `policy` (`enableWrites`,
+- `./gateway`: `createStripeGateway` takes `policy` (`enableWrites`,
   `disabledTools`, `audit` sink). An instance with a host policy reads no
-  policy or audit variable from the environment (`EXAMPLE_ENABLE_WRITES`,
-  `EXAMPLE_DISABLED_TOOLS`, `EXAMPLE_AUDIT_LOG`,
-  `EXAMPLE_ALLOW_CUSTOM_BASE_URL`), so tenants in one process can have
+  policy or audit variable from the environment (`STRIPE_ENABLE_WRITES`,
+  `STRIPE_DISABLED_TOOLS`, `STRIPE_AUDIT_LOG`,
+  `STRIPE_ALLOW_CUSTOM_BASE_URL`), so tenants in one process can have
   different settings. Without `policy` nothing changes.
 - `./gateway`: every gateway call runs in a call scope of its own (policy or
   environment, sink, redactor), so a call made from inside another
   instance's call (from its audit sink or its fetch) never inherits that
   instance's policy, sink or redactor.
-- `createExampleGateway` refuses an `apiKey` shorter than 8 characters,
+- `createStripeGateway` refuses an `apiKey` shorter than 8 characters,
   the shortest secret the redactor protects.
 - Audit records are redacted as a whole with the instance's redactor before
   they reach the sink or the log file: tool name, input field names, caller,
   request id and reason, refusals included. Text is redacted before it is
   cut short, so no part of a key survives a cut.
-- `exampleToolCatalog` entries carry `broad`, the mark for a tool that can
+- `stripeToolCatalog` entries carry `broad`, the mark for a tool that can
   read more than its name says. A tool declares it in the tool table
   (`broad: true`); it defaults to false. Hosts that grant tools per role read
   it from the catalog instead of setting it by hand.
-- `./gateway`: `createExampleGateway` requires `apiKey` and `baseUrl` and no
-  longer falls back to `EXAMPLE_API_KEY` and `EXAMPLE_BASE_URL`; a missing
+- `./gateway`: `createStripeGateway` requires `apiKey` and `baseUrl` and no
+  longer falls back to `STRIPE_API_KEY` and `STRIPE_BASE_URL`; a missing
   value throws when the gateway is created. The stdio and HTTP transports
   still read the environment. Behaviour change for embedders.
 - Secret redaction is per client instance (`SecretRedactor`) instead of a
   process-wide registry, so gateways for different tenants in one process
   never share or retain each other's keys.
-- `./gateway` exports `exampleToolCatalog`, a frozen, typed catalog of every
+- `./gateway` exports `stripeToolCatalog`, a frozen, typed catalog of every
   tool with its schema, risk level and the upstream requests it may make,
-  generated from the shared tool table, and the `ExampleGateway` type.
+  generated from the shared tool table, and the `StripeGateway` type.
 
 ## 0.1.0
 
-- Initial version: `example_get_item` (read) and `example_create_item`
-  (write, disabled unless `EXAMPLE_ENABLE_WRITES=true`), stdio and
+- Initial version: `stripe_get_item` (read) and `stripe_create_item`
+  (write, disabled unless `STRIPE_ENABLE_WRITES=true`), stdio and
   streamable HTTP transports, `./gateway` export, JSONL audit log.

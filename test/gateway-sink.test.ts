@@ -25,8 +25,8 @@ function leaked(key: string, outputs: unknown[]): string[] {
 
 const upstream: typeof fetch = async input => {
   const path = (String(input).split('?')[0] ?? '').slice(BASE.length);
-  if (path === '/items/i1') return json({ id: 'i1', name: 'Item one', status: 'open', riskLevel: 'low' });
-  if (path === '/items') return json({ id: 'i2', name: 'n' }, 201);
+  if (path === '/v1/customers/i1') return json({ id: 'i1', name: 'Item one', status: 'open', riskLevel: 'low' });
+  if (path === '/v1/customers') return json({ id: 'i2', name: 'n' }, 201);
   return json({ message: 'no stub' }, 404);
 };
 
@@ -46,11 +46,11 @@ async function outputs(apiKey: string): Promise<{ refused?: string; outputs: unk
     return { refused: (error as Error).message, outputs: [(error as Error).message, (error as Error).name] };
   }
   const results = [
-    await gw.callTool('get_item', { itemId: 'i1' }, { caller: 'person-1', requestId: 'r1' }),
-    await gw.callTool('create_item', { name: 'n' }, { caller: 'person-1', requestId: 'r2' }),
-    await gw.callTool('get_item', { itemId: 'missing' }),
+    await gw.callTool('get_customer', { customerId: 'i1' }, { caller: 'person-1', requestId: 'r1' }),
+    await gw.callTool('create_customer', { name: 'n' }, { caller: 'person-1', requestId: 'r2' }),
+    await gw.callTool('get_customer', { customerId: 'missing' }),
     await gw.callTool('no_such_tool', {}),
-    await gw.callTool('get_item', { unknown: 1 }),
+    await gw.callTool('get_customer', { unknown: 1 }),
   ];
   return { outputs: [gw.tools, ...results, ...records] };
 }
@@ -106,21 +106,18 @@ describe('the sink check', () => {
   });
 });
 
-describe('failure texts', () => {
-  it('replaces texts in failure lists of a successful answer, for reads and writes', async () => {
-    const gw = createStripeGateway({
-      apiKey: PLAIN,
-      baseUrl: BASE,
-      maxAttempts: 1,
-      policy: { enableWrites: true },
-      fetchImpl: async () => json({ data: { failures: ['Vendor diagnostic'], errors: ['Vendor diagnostic'] } }),
-    });
-    for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { name: 'n' })]) {
-      expect(JSON.stringify(result)).not.toContain('Vendor');
-      expect(result.structuredContent).toMatchObject({
-        data: { failures: [{ message: 'Stripe API request failed.' }], errors: [{ message: 'Stripe API request failed.' }] },
-      });
-    }
+describe('Stripe data', () => {
+  it('is passed on as it is, metadata with words such as message or error included', async () => {
+    // Stripe reports no failures inside a successful body; a payment's own failure fields are data about the payment.
+    const customer = {
+      id: 'cus_1',
+      metadata: { message: 'Ring før levering', error: 'none', description: 'VIP' },
+      invoice_settings: { footer: 'Tak' },
+    };
+    const gw = createStripeGateway({ apiKey: PLAIN, fetchImpl: async () => Response.json(customer) });
+    const result = await gw.callTool('get_customer', { customerId: 'cus_1' });
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent).toEqual(customer);
   });
 });
 
@@ -147,25 +144,6 @@ describe('round 8', () => {
     }
   });
 
-  it('reduces every element of a failure list, whatever its fields, also below a wrapper', async () => {
-    for (const body of [
-      { data: { failures: [{ reason: 'Vendor diagnostic' }], errors: [{ code: 'Vendor diagnostic' }] } },
-      { failures: [{ code: 'Vendor diagnostic' }] },
-    ]) {
-      const gw = createStripeGateway({
-        apiKey: PLAIN,
-        baseUrl: BASE,
-        maxAttempts: 1,
-        policy: { enableWrites: true },
-        fetchImpl: async () => json(body),
-      });
-      for (const result of [await gw.callTool('get_item', { itemId: 'x' }), await gw.callTool('create_item', { name: 'n' })]) {
-        expect(JSON.stringify(result)).not.toContain('Vendor');
-        expect(JSON.stringify(result.structuredContent)).toContain('"message":"Stripe API request failed."');
-      }
-    }
-  });
-
   it('quotes no configured address in network, timeout or redirect errors', async () => {
     const ADDRESS = 'https://api.vendor-name.invalid/v1';
     for (const fetchImpl of [
@@ -175,7 +153,7 @@ describe('round 8', () => {
       async () => new Response(null, { status: 302, headers: { location: 'https://elsewhere.invalid/' } }),
     ] as Array<typeof fetch>) {
       const gw = createStripeGateway({ apiKey: PLAIN, baseUrl: ADDRESS, allowCustomBaseUrl: true, maxAttempts: 1, fetchImpl });
-      const result = await gw.callTool('get_item', { itemId: 'x' });
+      const result = await gw.callTool('get_customer', { customerId: 'x' });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).not.toContain('vendor-name');
     }

@@ -51,7 +51,7 @@ const mcpHeaders = {
 function fakeMcpServer() {
   const client = new StripeClient({
     apiKey: 'test',
-    baseUrl: 'https://api.vendor.test',
+    baseUrl: 'https://api.stripe.com',
     fetchImpl: async () => {
       throw new Error('network access is not allowed in tests');
     },

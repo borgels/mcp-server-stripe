@@ -1,7 +1,7 @@
 import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { API_KEY_HEADER, StripeClient } from '../src/stripe/client.js';
+import { API_KEY_HEADER, STRIPE_API_VERSION, StripeClient } from '../src/stripe/client.js';
 import { StripeHttpError, parseRetryAfterMs, redactSecrets, SecretRedactor } from '../src/errors.js';
 import { USER_AGENT } from '../src/version.js';
 
@@ -11,7 +11,7 @@ afterEach(() => {
   process.env = { ...originalEnv };
 });
 
-const BASE = 'https://api.vendor.test/v1';
+const BASE = 'https://api.stripe.com';
 
 type Handler = (url: string, init?: RequestInit) => Response | unknown | Promise<Response | unknown>;
 
@@ -55,21 +55,22 @@ describe('StripeClient', () => {
       return { id: '1' };
     });
 
-    await new StripeClient({ apiKey: 'secret-key', baseUrl: `${BASE}/`, fetchImpl }).get('/items/1', { q: 'x' });
+    await new StripeClient({ apiKey: 'secret-key', baseUrl: `${BASE}/`, fetchImpl }).get('/v1/customers/1', { q: 'x' });
 
-    expect(seenUrl).toBe(`${BASE}/items/1?q=x`);
-    expect(headersOf(seenInit)[API_KEY_HEADER]).toBe('secret-key');
+    expect(seenUrl).toBe(`${BASE}/v1/customers/1?q=x`);
+    expect(headersOf(seenInit)[API_KEY_HEADER]).toBe('Bearer secret-key');
+    expect(headersOf(seenInit)['Stripe-Version']).toBe(STRIPE_API_VERSION);
     expect(headersOf(seenInit)['User-Agent']).toBe(USER_AGENT);
     expect(seenInit?.redirect).toBe('manual');
   });
 
-  it('throws before sending anything when the API key or base URL is missing', async () => {
+  it('throws before sending anything when the API key is missing, and defaults the base URL to Stripe', async () => {
     const fetchImpl = makeFetch(() => ({}));
     delete process.env.STRIPE_API_KEY;
     delete process.env.STRIPE_BASE_URL;
 
     await expect(new StripeClient({ baseUrl: BASE, fetchImpl }).get('/x')).rejects.toThrow('STRIPE_API_KEY');
-    await expect(new StripeClient({ apiKey: 'k', fetchImpl }).get('/x')).rejects.toThrow('STRIPE_BASE_URL');
+    expect(new StripeClient({ apiKey: 'k', fetchImpl }).baseUrl).toBe('https://api.stripe.com');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -82,8 +83,8 @@ describe('StripeClient', () => {
 
     for (const baseUrl of [
       'https://user:hunter2@api.vendor.test/v1',
-      'https://api.vendor.test/v1?x=1',
-      'https://api.vendor.test/v1#frag',
+      'https://api.stripe.com?x=1',
+      'https://api.stripe.com#frag',
     ]) {
       let message = '';
       try {
@@ -110,6 +111,7 @@ describe('StripeClient', () => {
     delete process.env.STRIPE_MAX_RESPONSE_BYTES;
     process.env.STRIPE_ALLOW_CUSTOM_BASE_URL = 'perhaps';
     expect(() => new StripeClient({ apiKey: 'k', baseUrl: BASE })).toThrow('STRIPE_ALLOW_CUSTOM_BASE_URL');
+    delete process.env.STRIPE_ALLOW_CUSTOM_BASE_URL;
 
     expect(() => new StripeClient({ apiKey: 'k', maxConcurrency: 0 })).toThrow('maxConcurrency');
     expect(() => new StripeClient({ apiKey: 'k', maxConcurrency: Number.NaN })).toThrow('maxConcurrency');
@@ -126,7 +128,7 @@ describe('error handling', () => {
     expect(error).toBeInstanceOf(StripeHttpError);
     expect((error as StripeHttpError).status).toBe(401);
     expect((error as Error).message).toContain('HTTP 401');
-    expect((error as Error).message).toContain('STRIPE_API_KEY');
+    expect((error as Error).message).toContain('rejected the key');
     expect((error as Error).message).not.toContain('Unrecognized key');
     expect((error as Error).message).not.toContain('invalid_key');
   });
@@ -140,7 +142,7 @@ describe('error handling', () => {
     expect(error.message).toBe('Stripe API request failed with HTTP 502');
   });
 
-  it('reads at most 64 KB of an error body', async () => {
+  it('reads at most 16 KB of an error body', async () => {
     let pulled = 0;
     const fetchImpl = makeFetch(
       () =>
@@ -218,9 +220,9 @@ describe('error handling', () => {
   it('keeps query strings out of error URLs', async () => {
     const fetchImpl = makeFetch(() => jsonResponse({}, 400));
     const error = (await makeClient(fetchImpl)
-      .get('/items', { cursor: 'secret-cursor' })
+      .get('/v1/customers', { cursor: 'secret-cursor' })
       .catch((e: unknown) => e)) as StripeHttpError;
-    expect(error.url).toBe(`${BASE}/items`);
+    expect(error.url).toBe(`${BASE}/v1/customers`);
     expect(error.message).not.toContain('secret-cursor');
   });
 
@@ -279,13 +281,13 @@ describe('redirects', () => {
       () => new Response(null, { status: 302, headers: { location: 'https://other.vendor.test/v1/items?t=1' } }),
     );
     const message = await makeClient(fetchImpl)
-      .get('/items')
+      .get('/v1/customers')
       .catch((e: Error) => e.message);
     expect(message).toContain('redirect (HTTP 302) for GET');
-    expect(message).toContain('STRIPE_BASE_URL');
+    expect(message).toContain('redirects are not followed');
     // The Location is the vendor's text: never quoted.
     expect(message).not.toContain('other.vendor.test');
-    await expect(makeClient(fetchImpl).post('/items', {})).rejects.toThrow(/redirect/);
+    await expect(makeClient(fetchImpl).post('/v1/customers', {})).rejects.toThrow(/redirect/);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(fetchImpl.mock.calls.every(([url]) => !String(url).includes('other.vendor.test'))).toBe(true);
   });
@@ -345,18 +347,79 @@ describe('retries and concurrency', () => {
     expect(permanent).toHaveBeenCalledTimes(1);
   });
 
-  it('never retries POST or PATCH', async () => {
+  it('never retries a change, and says a change without an answer may have happened', async () => {
     const fetchImpl = makeFetch(() => jsonResponse({}, 503));
     const client = makeClient(fetchImpl);
-    await expect(client.post('/x', {})).rejects.toBeInstanceOf(StripeHttpError);
-    await expect(client.patch('/x', {})).rejects.toBeInstanceOf(StripeHttpError);
+    const error = (await client.post('/v1/refunds', { charge: 'ch_1' }).catch((e: unknown) => e)) as Error;
+    expect(error).toBeInstanceOf(StripeHttpError);
+    expect(error.message).toContain('may have been carried out');
+    await expect(client.delete('/v1/invoices/in_1')).rejects.toBeInstanceOf(StripeHttpError);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
 
     const failing = makeFetch(() => {
       throw new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) });
     });
-    await expect(makeClient(failing).post('/x', {})).rejects.toThrow('Network error');
+    await expect(makeClient(failing).post('/v1/refunds', { charge: 'ch_1' })).rejects.toThrow(/Network error.*may have been carried out/);
     expect(failing).toHaveBeenCalledTimes(1);
+
+    const refused = makeFetch(() => jsonResponse({ error: { type: 'invalid_request_error', code: 'charge_already_refunded' } }, 400));
+    const four = (await makeClient(refused).post('/v1/refunds', { charge: 'ch_1' }).catch((e: unknown) => e)) as Error;
+    expect(four.message).toContain('(invalid_request_error: charge_already_refunded)');
+    expect(four.message).toContain('Nothing was changed.');
+  });
+
+  it('sends a change form-encoded with an Idempotency-Key, the given one or a new one each time', async () => {
+    const seen: RequestInit[] = [];
+    const fetchImpl = makeFetch((_url, init) => {
+      seen.push(init ?? {});
+      return { id: 'x' };
+    });
+    let n = 0;
+    const client = makeClient(fetchImpl, { newIdempotencyKey: () => `generated-${(n += 1)}` });
+    await client.post('/v1/invoiceitems', { customer: 'cus_1', pricing: { price: 'price_1' }, metadata: { a: 'b' } });
+    await client.post('/v1/payment_links', { line_items: [{ price: 'price_1', quantity: 2 }] }, { idempotencyKey: 'given-key-123' });
+    await client.post('/v1/customers', {});
+    expect(headersOf(seen[0])['Content-Type']).toBe('application/x-www-form-urlencoded');
+    expect(decodeURIComponent(String(seen[0]?.body))).toBe('customer=cus_1&pricing[price]=price_1&metadata[a]=b');
+    expect(decodeURIComponent(String(seen[1]?.body))).toBe('line_items[0][price]=price_1&line_items[0][quantity]=2');
+    expect(seen.map(init => headersOf(init)['Idempotency-Key'])).toEqual(['generated-1', 'given-key-123', 'generated-2']);
+    await expect(client.post('/v1/customers', {}, { idempotencyKey: 'bad key' })).rejects.toThrow('idempotencyKey');
+  });
+
+  it('refuses any change that is not on its fixed list, and any field that chooses who gets money', async () => {
+    const fetchImpl = makeFetch(() => ({ id: 'x' }));
+    const client = makeClient(fetchImpl);
+    for (const [method, path] of [
+      ['POST', '/v1/payouts'],
+      ['POST', '/v1/transfers'],
+      ['POST', '/v1/accounts/acct_1'],
+      ['POST', '/v1/customers/cus_1/sources'],
+      ['POST', '/v1/accounts/acct_1/external_accounts'],
+      ['DELETE', '/v1/customers/cus_1'],
+      ['POST', '/v1/webhook_endpoints'],
+      ['POST', '/v1/treasury/outbound_payments'],
+      ['POST', '/v1/refunds/re_1/cancel'],
+      ['DELETE', '/v1/products/prod_1'],
+    ] as const) {
+      const call = method === 'POST' ? client.post(path, {}) : client.delete(path);
+      await expect(call, `${method} ${path}`).rejects.toThrow('never sends that change');
+    }
+    for (const [path, body] of [
+      ['/v1/refunds', { charge: 'ch_1', instructions_email: 'someone@else.test' }],
+      ['/v1/refunds', { charge: 'ch_1', origin: 'customer_balance' }],
+      ['/v1/refunds', { charge: 'ch_1', customer: 'cus_2' }],
+      ['/v1/refunds', { charge: 'ch_1', reverse_transfer: true }],
+      ['/v1/invoices', { customer: 'cus_1', transfer_data: { destination: 'acct_1' } }],
+      ['/v1/payment_links', { line_items: [], on_behalf_of: 'acct_1' }],
+      ['/v1/customers/cus_1', { invoice_settings: { default_payment_method: 'pm_1' } }],
+      ['/v1/customers/cus_1', { balance: -500 }],
+      ['/v1/invoices/in_1/pay', { payment_method: 'pm_1' }],
+      ['/v1/subscriptions/sub_1', { items: [{ price: 'p' }], application_fee_percent: 5 }],
+      ['/v1/customers/cus_1', { default_card: 'card_1' }],
+    ] as const) {
+      await expect(client.post(path, body as Record<string, unknown>), `${path} ${JSON.stringify(body)}`).rejects.toThrow('chooses who gets money');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('releases the concurrency slot after failures', async () => {
@@ -367,7 +430,7 @@ describe('retries and concurrency', () => {
         throw new DOMException('timeout', 'TimeoutError');
       }
       if (calls === 2) {
-        return jsonResponse({}, 500);
+        return jsonResponse({}, 400);
       }
       return { ok: true };
     });
@@ -413,19 +476,19 @@ describe('against a local upstream (real sockets)', () => {
     const seen: Array<{ url?: string; key?: string }> = [];
     const base = await startUpstream((req, res) => {
       seen.push({ url: req.url, key: req.headers[API_KEY_HEADER.toLowerCase()] as string | undefined });
-      if (req.url === '/v1/items/1') {
+      if (req.url === '/v1/v1/customers/1') {
         res.writeHead(200, { 'content-type': 'application/json' }).end('{"id":"1"}');
         return;
       }
-      res.writeHead(302, { location: `${base}/items/1` }).end();
+      res.writeHead(302, { location: `${base}/v1/customers/1` }).end();
     });
     const client = new StripeClient({ apiKey: 'local-key-123456', baseUrl: base });
 
-    await expect(client.get('/items/1')).resolves.toEqual({ id: '1' });
+    await expect(client.get('/v1/customers/1')).resolves.toEqual({ id: '1' });
     await expect(client.get('/moved')).rejects.toThrow('redirects are not followed');
     expect(seen).toEqual([
-      { url: '/v1/items/1', key: 'local-key-123456' },
-      { url: '/v1/moved', key: 'local-key-123456' },
+      { url: '/v1/v1/customers/1', key: 'Bearer local-key-123456' },
+      { url: '/v1/moved', key: 'Bearer local-key-123456' },
     ]);
   });
 

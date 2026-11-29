@@ -6,13 +6,24 @@ export const READ_TOOL_ANNOTATIONS = {
 } as const;
 
 /**
- * Write tools are annotated destructive unless they can never modify or
- * delete existing data, and non-idempotent when repeating a call creates a
- * duplicate. Use a separate constant for a write tool that only appends.
+ * Write tools that change or end something that exists (an update, a void, a
+ * cancellation, a deletion, a capture): destructive, and not idempotent.
  */
 export const WRITE_TOOL_ANNOTATIONS = {
   readOnlyHint: false,
   destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+} as const;
+
+/**
+ * Write tools that only add something new (a customer, an invoice, a refund,
+ * a credit note, an e-mail): not destructive, and not idempotent, since
+ * repeating the call without the same idempotencyKey adds it again.
+ */
+export const APPEND_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: false,
   idempotentHint: false,
   openWorldHint: true,
 } as const;

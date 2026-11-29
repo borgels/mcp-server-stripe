@@ -7,6 +7,7 @@ import { STDERR_WITHHELD, withheldAuditRecord } from '../fallbacks.js';
 import { leaksSecret } from '../key-admission.js';
 import { ConfigError, readEnvString } from '../config-env.js';
 import { currentInstancePolicy, currentRedactor } from './policy.js';
+import { isStripeId } from './values.js';
 
 export interface AuditEvent {
   /** Shared by all events of one tool call (start/finish/error). */
@@ -27,12 +28,9 @@ const MAX_AUDIT_MESSAGE_LENGTH = 200;
 /**
  * Error summary for the audit log: the HTTP status, or this server's own
  * message, redacted before it is shortened. Nothing the upstream controls
- * (body, error code, message) is logged: it can quote input or part of the key.
+ * (body, message) is logged: it can quote input or part of the key.
  */
-export function auditErrorSummary(
-  error: unknown,
-  redactor?: SecretRedactor,
-): { httpStatus?: number; message: string } {
+export function auditErrorSummary(error: unknown, redactor?: SecretRedactor): { httpStatus?: number; message: string } {
   if (error instanceof StripeHttpError) {
     return {
       httpStatus: error.status,
@@ -89,9 +87,7 @@ export async function writeAuditEvent(
   if (!sink && !auditPath) {
     return;
   }
-  // One redactor for the record and for every failure message: the caller's, else the call scope's.
   const redactor = options.redactor ?? currentRedactor();
-  // The sink check (src/key-admission.ts), on each record and line in its final form.
   const leaks = (value: unknown) => redactor !== undefined && leaksSecret(value, redactor);
   const stderrLine = (line: string) => process.stderr.write(`${leaks(line) ? STDERR_WITHHELD : line}\n`);
 
@@ -109,11 +105,8 @@ export async function writeAuditEvent(
       ...(event.error === undefined ? {} : errorFields(auditErrorSummary(event.error, redactor))),
     };
 
-    // Every value in the record, keys and numbers included, with the instance's secrets redacted (the shared
-    // redactDeep): a key can reach the record through a tool name, an input field, the caller or a reason.
     const safe = redactDeep(record, redactor) as Record<string, unknown>;
     if (sink) {
-      // A copy through JSON: the sink gets plain data, not an object the server keeps.
       const copy = JSON.parse(JSON.stringify(safe)) as Record<string, unknown>;
       await sink(leaks(copy) ? withheldAuditRecord() : copy);
     } else if (auditPath) {
@@ -122,9 +115,7 @@ export async function writeAuditEvent(
     }
   } catch (error) {
     if (options.required) {
-      // Details (path, OS error) go to stderr only, not to the caller.
       const tool = formatUnknownError(event.tool, redactor);
-      // The whole line, prefix included, through the redactor and then the sink check.
       stderrLine(redactSecrets(`[stripe-mcp] audit log write failed, refusing ${tool}: ${formatUnknownError(error, redactor)}`, redactor));
       throw new Error(`Audit log is not writable on this instance; ${tool} was not run.`);
     }
@@ -136,43 +127,53 @@ function errorFields(summary: ReturnType<typeof auditErrorSummary>) {
   return { httpStatus: summary.httpStatus, error: summary.message };
 }
 
-/** Identifier fields logged in clear text: they are opaque ids, not secrets. Extend per tool. */
-const ID_FIELDS = ['itemId'] as const;
+/** Fields whose value is one word from a fixed list in the tool's schema: logged in clear. */
+const ENUM_FIELDS = new Set([
+  'status',
+  'reason',
+  'collectionMethod',
+  'currency',
+  'interval',
+  'type',
+  'cancellationReason',
+  'prorationBehavior',
+  'emailType',
+  'taxExempt',
+  'taxBehavior',
+]);
 
-/** Free-text fields are hashed so user-written text does not land in the log. */
-const FREE_TEXT_FIELDS = ['name', 'query'] as const;
+/** Objects whose own keys are free text (metadata): only how many keys they have is logged. */
+const KEYED_FREE_TEXT = new Set(['metadata']);
 
-/** Write payload objects: only their field names are logged. */
-const PAYLOAD_FIELDS = ['body', 'patch'] as const;
-
-/** Build the audit `target` for a tool input. Values not listed above are not logged. */
+/**
+ * Build the audit `target` for a tool input: Stripe ids, numbers, flags and
+ * words from fixed lists in clear; any other text hashed (a name, an e-mail
+ * address, a description); objects by their field names, lists and metadata
+ * by their size.
+ */
 export function auditTarget(input: unknown): Record<string, unknown> | undefined {
   if (!input || typeof input !== 'object') {
     return undefined;
   }
-
-  const value = input as Record<string, unknown>;
   const target: Record<string, unknown> = {};
-
-  for (const field of ID_FIELDS) {
-    if (value[field] !== undefined) {
-      target[field] = value[field];
+  for (const [key, value] of Object.entries(input as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))) {
+    if (value === undefined) continue;
+    if ((/Id$/.test(key) || key === 'startingAfter') && isStripeId(value)) {
+      target[key] = value;
+    } else if (key === 'idempotencyKey' && typeof value === 'string') {
+      target[key] = value;
+    } else if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+      target[key] = value;
+    } else if (typeof value === 'string') {
+      if (ENUM_FIELDS.has(key) && /^[a-z_]{1,40}$/.test(value)) target[key] = value;
+      else if (value !== '') target[`${key}Sha256`] = hashValue(value);
+    } else if (Array.isArray(value)) {
+      target[`${key}Count`] = value.length;
+    } else if (typeof value === 'object') {
+      if (KEYED_FREE_TEXT.has(key)) target[`${key}Count`] = Object.keys(value).length;
+      else target[`${key}Fields`] = Object.keys(value).sort();
     }
   }
-
-  for (const field of FREE_TEXT_FIELDS) {
-    if (typeof value[field] === 'string' && value[field] !== '') {
-      target[`${field}Sha256`] = hashValue(value[field] as string);
-    }
-  }
-
-  for (const field of PAYLOAD_FIELDS) {
-    const payload = value[field];
-    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-      target[`${field}Fields`] = Object.keys(payload).sort();
-    }
-  }
-
   return target;
 }
 

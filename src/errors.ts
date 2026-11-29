@@ -157,45 +157,124 @@ function applyPatterns(value: string, patterns: readonly RegExp[]): string {
   );
 }
 
-/** Our own guidance per HTTP status. Replace or extend with the vendor's documented statuses. */
+/** Our own guidance per HTTP status, for Stripe's documented statuses. */
 const STATUS_HINTS: Record<number, string> = {
-  401: 'The API key was rejected (invalid or expired). The server operator must renew STRIPE_API_KEY.',
-  403: 'The API key has no access to this resource. Retrying will not help.',
-  404: 'The object was not found, or the API key has no access to it. Check the ids.',
-  429: 'The upstream API is throttling requests. Wait and retry later.',
+  400: 'Stripe did not accept the request as written (a missing or wrong value). Check the values and try again.',
+  401: 'Stripe rejected the key (invalid, revoked or expired). The key must be renewed.',
+  402: 'Stripe could not carry out the payment (for example the card was declined). Nothing was charged or refunded.',
+  403: 'The key may not do this: it lacks the permission in Stripe. The permission must be added to the key or app.',
+  404: 'Stripe found no such object for this account. Check the id.',
+  409: 'Stripe saw a conflicting request (the same idempotencyKey with other values, or the same object at once). Nothing new was done.',
+  424: 'Stripe could not reach a service it depends on. Try again later.',
+  429: 'Stripe is limiting the number of requests. Wait a moment and try again.',
 };
+
+/** Stripe's error types, as documented. Any other value is not kept. */
+const STRIPE_ERROR_TYPES: ReadonlySet<string> = new Set(['api_error', 'card_error', 'idempotency_error', 'invalid_request_error']);
+
+/**
+ * Stripe's error codes we pass on: a fixed list written down from Stripe's documentation. Any other code is not
+ * kept, so no text Stripe chooses reaches a result.
+ */
+const STRIPE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'amount_too_large',
+  'amount_too_small',
+  'authentication_required',
+  'balance_insufficient',
+  'card_declined',
+  'charge_already_captured',
+  'charge_already_refunded',
+  'charge_disputed',
+  'charge_exceeds_source_limit',
+  'charge_expired_for_capture',
+  'charge_not_refundable',
+  'customer_max_subscriptions',
+  'email_invalid',
+  'expired_card',
+  'idempotency_key_in_use',
+  'incorrect_cvc',
+  'insufficient_funds',
+  'invoice_no_customer_line_items',
+  'invoice_not_editable',
+  'invoice_payment_intent_requires_action',
+  'livemode_mismatch',
+  'parameter_invalid_empty',
+  'parameter_invalid_integer',
+  'parameter_invalid_string_blank',
+  'parameter_invalid_string_empty',
+  'parameter_missing',
+  'parameter_unknown',
+  'parameters_exclusive',
+  'payment_intent_unexpected_state',
+  'payment_method_unactivated',
+  'processing_error',
+  'rate_limit',
+  'refund_disputed_payment',
+  'resource_already_exists',
+  'resource_missing',
+  'secret_key_required',
+  'testmode_charges_only',
+]);
+
+/** Stripe's error type, when it is on our fixed list. */
+export function knownErrorType(value: unknown): string | undefined {
+  return typeof value === 'string' && STRIPE_ERROR_TYPES.has(value) ? value : undefined;
+}
+
+/** Stripe's error code, when it is on our fixed list. */
+export function knownErrorCode(value: unknown): string | undefined {
+  return typeof value === 'string' && STRIPE_ERROR_CODES.has(value) ? value : undefined;
+}
 
 /**
  * An HTTP error from the upstream API. It keeps the status, the parsed
- * Retry-After and the vendor's request id (only in the form such ids have,
- * see requestIdFrom), nothing from the response body: the message is our own.
+ * Retry-After, the vendor's request id (only in the form such ids have, see
+ * requestIdFrom), and Stripe's error type and code only when they are on our
+ * fixed lists. Nothing else from the response body: the message is our own.
  */
 export class StripeHttpError extends Error {
   readonly status: number;
   readonly url: string;
   /** Seconds to wait, parsed from Retry-After; undefined when absent or malformed. */
   readonly retryAfter?: string;
-  /** The vendor's own id for the request, when a response header gives one as a UUID or hex id. */
+  /** The vendor's own id for the request, when a response header gives one in the form of an id. */
   readonly requestId?: string;
+  /** Stripe's error type, from our fixed list. */
+  readonly errorType?: string;
+  /** Stripe's error code, from our fixed list. */
+  readonly errorCode?: string;
 
-  constructor(input: { status: number; url: string; retryAfter?: string; requestId?: string }) {
-    super(httpErrorMessage(input.status, input.retryAfter));
+  constructor(input: {
+    status: number;
+    url: string;
+    retryAfter?: string;
+    requestId?: string;
+    errorType?: string;
+    errorCode?: string;
+    /** True for a change (POST, DELETE): the text then says whether it can have been carried out. */
+    change?: boolean;
+    path?: string;
+  }) {
+    const errorType = knownErrorType(input.errorType);
+    const errorCode = knownErrorCode(input.errorCode);
+    super(httpErrorMessage(input.status, input.retryAfter, { errorType, errorCode, change: input.change === true }));
     this.name = 'StripeHttpError';
     this.status = input.status;
     this.url = describeUrl(input.url);
     const retryMs = parseRetryAfterMs(input.retryAfter);
     this.retryAfter = retryMs === undefined ? undefined : String(Math.ceil(retryMs / 1000));
     this.requestId = vendorRequestId(input.requestId);
+    this.errorType = errorType;
+    this.errorCode = errorCode;
   }
 }
 
 /**
- * Response headers that carry the vendor's own id for a request, most specific first. Add the vendor's documented
- * header in front when it has one.
+ * Response headers that carry the vendor's own id for a request, most specific first. Stripe's is Request-Id.
  */
 export const REQUEST_ID_HEADERS: readonly string[] = [
-  'x-request-id',
   'request-id',
+  'x-request-id',
   'x-correlation-id',
   'correlation-id',
   'x-ms-request-id',
@@ -209,16 +288,19 @@ export const REQUEST_ID_HEADERS: readonly string[] = [
 const REQUEST_ID_FORM = /^[0-9A-Fa-f]{4,}(?:-[0-9A-Fa-f]{4,})*$/;
 /** Six digits and four more: the shape of a Danish personal number. An id that holds it is dropped. */
 const PERSONAL_NUMBER_SHAPE = /\d{6}-?\d{4}/;
+/** Stripe's request id: "req_" and 8 to 40 letters and digits. */
+const STRIPE_REQUEST_ID_FORM = /^req_[A-Za-z0-9]{8,40}$/;
 
 /**
- * The vendor's request id, only in the form such ids have (a UUID or a hex id of 8 to 64 characters), or
- * undefined. Anything else, and an id that holds the shape of a personal number, is dropped: the value comes from
- * the vendor and is kept only when it cannot be text.
+ * The vendor's request id, only in the form such ids have (a UUID, a hex id of 8 to 64 characters, or Stripe's
+ * "req_" id), or undefined. Anything else, and an id that holds the shape of a personal number, is dropped: the
+ * value comes from the vendor and is kept only when it cannot be text.
  */
 export function vendorRequestId(value: string | null | undefined): string | undefined {
   if (typeof value !== 'string') return undefined;
   const id = value.trim();
-  return id.length >= 8 && id.length <= 64 && REQUEST_ID_FORM.test(id) && !PERSONAL_NUMBER_SHAPE.test(id) ? id : undefined;
+  const form = REQUEST_ID_FORM.test(id) || STRIPE_REQUEST_ID_FORM.test(id);
+  return id.length >= 8 && id.length <= 64 && form && !PERSONAL_NUMBER_SHAPE.test(id) ? id : undefined;
 }
 
 /** The vendor's request id from the first of REQUEST_ID_HEADERS a response has in the right form, or undefined. */
@@ -270,12 +352,27 @@ export function failureMetadata(error: unknown): FailureMetadata | undefined {
   return requestId === undefined ? { httpStatus: status } : { httpStatus: status, requestId };
 }
 
-/** The whole text of an HTTP error: status, our hint, and a parsed Retry-After in seconds. */
-export function httpErrorMessage(status: number, retryAfter?: string): string {
+/**
+ * The whole text of an HTTP error: status, Stripe's type and code from our lists, our hint, for a change whether it
+ * can have been carried out, and a parsed Retry-After in seconds. Stripe does nothing on a 4xx; after a 5xx a change
+ * may or may not have been carried out.
+ */
+export function httpErrorMessage(
+  status: number,
+  retryAfter?: string,
+  details: { errorType?: string; errorCode?: string; change?: boolean } = {},
+): string {
   const retryMs = parseRetryAfterMs(retryAfter);
+  const codes = [knownErrorType(details.errorType), knownErrorCode(details.errorCode)].filter(Boolean).join(': ');
+  const outcome = !details.change
+    ? undefined
+    : status >= 500
+      ? 'The change may have been carried out: look it up before trying again, and repeat it only with the same idempotencyKey.'
+      : 'Nothing was changed.';
   return [
-    `Stripe API request failed with HTTP ${status}`,
+    `Stripe API request failed with HTTP ${status}${codes ? ` (${codes})` : ''}`,
     Object.hasOwn(STATUS_HINTS, status) ? STATUS_HINTS[status] : undefined,
+    outcome,
     retryMs === undefined ? undefined : `retry-after=${Math.ceil(retryMs / 1000)}s`,
   ]
     .filter(Boolean)

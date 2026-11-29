@@ -26,7 +26,8 @@ function gatewayAnswering(status: number, headers: Record<string, string>, body:
 }
 
 describe('vendorRequestId', () => {
-  it('keeps a UUID and a hex id', () => {
+  it('keeps a UUID, a hex id and a Stripe request id', () => {
+    expect(vendorRequestId('req_8f3a9c2dQ1eZ')).toBe('req_8f3a9c2dQ1eZ');
     expect(vendorRequestId(UUID)).toBe(UUID);
     expect(vendorRequestId(` ${UUID} `)).toBe(UUID);
     expect(vendorRequestId('a1b2c3d4e5f60718')).toBe('a1b2c3d4e5f60718');
@@ -41,8 +42,9 @@ describe('vendorRequestId', () => {
       '',
       'abc123',
       'Jane Doe',
-      'jane@stripe.com',
-      'req_8f3a9c2d1e',
+      'jane@vendor.test',
+      'req_8f3a',
+      'req_jane doe',
       'deadbeef deadbeef',
       '0101901234',
       'ab-010190-1234-cd',
@@ -68,11 +70,11 @@ describe('vendorRequestId', () => {
   });
 
   it('gives metadata for an HTTP error only', () => {
-    expect(failureMetadata(new StripeHttpError({ status: 404, url: `${BASE}/items/1`, requestId: UUID }))).toEqual({
+    expect(failureMetadata(new StripeHttpError({ status: 404, url: `${BASE}/v1/customers/1`, requestId: UUID }))).toEqual({
       httpStatus: 404,
       requestId: UUID,
     });
-    expect(failureMetadata(new StripeHttpError({ status: 500, url: `${BASE}/items/1`, requestId: 'Jane Doe' }))).toEqual({
+    expect(failureMetadata(new StripeHttpError({ status: 500, url: `${BASE}/v1/customers/1`, requestId: 'Jane Doe' }))).toEqual({
       httpStatus: 500,
     });
     expect(failureMetadata(new Error('boom'))).toBeUndefined();
@@ -82,7 +84,7 @@ describe('vendorRequestId', () => {
 
 describe('gateway error results', () => {
   it('carry the HTTP status and the request id, never the body', async () => {
-    const result = await gatewayAnswering(404, { 'x-request-id': UUID }).callTool('get_item', { itemId: 'item-1' });
+    const result = await gatewayAnswering(404, { 'x-request-id': UUID }).callTool('get_customer', { customerId: 'item-1' });
     expect(result.isError).toBe(true);
     expect(result.failure).toEqual({ httpStatus: 404, requestId: UUID });
     const serialised = JSON.stringify(result);
@@ -91,11 +93,11 @@ describe('gateway error results', () => {
   });
 
   it('carry the status alone when the request id is not in the form of one', async () => {
-    const result = await gatewayAnswering(422, { 'x-request-id': 'Jane Doe <jane@stripe.com>' }).callTool('get_item', {
-      itemId: 'item-1',
+    const result = await gatewayAnswering(422, { 'x-request-id': 'Jane Doe <jane@vendor.test>' }).callTool('get_customer', {
+      customerId: 'item-1',
     });
     expect(result.failure).toEqual({ httpStatus: 422 });
-    expect(JSON.stringify(result)).not.toContain('jane@stripe.com');
+    expect(JSON.stringify(result)).not.toContain('jane@vendor.test');
   });
 
   it('drop a request id that holds a piece of the key', async () => {
@@ -103,7 +105,7 @@ describe('gateway error results', () => {
     const fetchImpl = (async () =>
       new Response('{}', { status: 500, headers: { 'x-request-id': 'deadbeef00112233' } })) as typeof fetch;
     const gw = createStripeGateway({ apiKey: 'deadbeef00112233-key-0', baseUrl: BASE, fetchImpl, retryBudgetMs: 0 });
-    const result = await gw.callTool('get_item', { itemId: 'item-1' });
+    const result = await gw.callTool('get_customer', { customerId: 'item-1' });
     expect(result.failure).toEqual({ httpStatus: 500 });
     expect(JSON.stringify(result)).not.toContain('deadbeef0011');
   });
@@ -112,10 +114,10 @@ describe('gateway error results', () => {
     const fetchImpl = (async () =>
       new Response(null, {
         status: 302,
-        headers: { location: 'https://elsewhere.test/jane@stripe.com', 'x-request-id': UUID },
+        headers: { location: 'https://elsewhere.test/jane@vendor.test', 'x-request-id': UUID },
       })) as typeof fetch;
     const gw = createStripeGateway({ apiKey: KEY, baseUrl: BASE, fetchImpl, retryBudgetMs: 0 });
-    const result = await gw.callTool('get_item', { itemId: 'item-1' });
+    const result = await gw.callTool('get_customer', { customerId: 'item-1' });
     expect(result.isError).toBe(true);
     expect(result.failure).toEqual({ httpStatus: 302, requestId: UUID });
     expect(JSON.stringify(result)).not.toContain('elsewhere.test');
@@ -123,7 +125,7 @@ describe('gateway error results', () => {
 
   it('have no metadata when the cause is not the upstream API', async () => {
     const gw = gatewayAnswering(200, {});
-    expect((await gw.callTool('get_item', {})).failure).toBeUndefined();
+    expect((await gw.callTool('get_customer', {})).failure).toBeUndefined();
     expect((await gw.callTool('no_such_tool', {})).failure).toBeUndefined();
     const offline = createStripeGateway({
       apiKey: KEY,
@@ -133,12 +135,12 @@ describe('gateway error results', () => {
         throw new TypeError('fetch failed');
       }) as typeof fetch,
     });
-    expect((await offline.callTool('get_item', { itemId: 'item-1' })).failure).toBeUndefined();
+    expect((await offline.callTool('get_customer', { customerId: 'item-1' })).failure).toBeUndefined();
   });
 
   it('are absent on a successful result', async () => {
-    const result = await gatewayAnswering(200, { 'x-request-id': UUID }, { id: 'item-1' }).callTool('get_item', {
-      itemId: 'item-1',
+    const result = await gatewayAnswering(200, { 'x-request-id': UUID }, { id: 'item-1' }).callTool('get_customer', {
+      customerId: 'item-1',
     });
     expect(result.isError).toBeUndefined();
     expect(result.failure).toBeUndefined();

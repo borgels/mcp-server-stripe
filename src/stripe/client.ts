@@ -1,11 +1,17 @@
+import { randomUUID } from 'node:crypto';
 import { ConfigError, readEnvBoolean, readEnvInteger, readEnvString, type Env } from '../config-env.js';
 import { StripeHttpError, describeUrl, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
 import { USER_AGENT } from '../version.js';
+import { IDEMPOTENCY_KEY_PATTERN } from './values.js';
 
 export interface StripeClientOptions {
-  /** API key. When omitted, read from STRIPE_API_KEY in `credentialEnv`. */
+  /**
+   * The secret: a restricted key (recommended), a secret key, or an OAuth
+   * access token of a Stripe App. When omitted, read from STRIPE_API_KEY in
+   * `credentialEnv`. Sent as `Authorization: Bearer`.
+   */
   apiKey?: string;
-  /** API base URL. When omitted, read from STRIPE_BASE_URL in `credentialEnv`. */
+  /** API base URL (default https://api.stripe.com). When omitted, read from STRIPE_BASE_URL in `credentialEnv`. */
   baseUrl?: string;
   /**
    * Where omitted credentials (apiKey, baseUrl) are read from. Defaults to
@@ -20,7 +26,7 @@ export interface StripeClientOptions {
   maxConcurrency?: number;
   /** Largest successful response body read, in bytes (default 10 MB, env STRIPE_MAX_RESPONSE_BYTES). */
   maxResponseBytes?: number;
-  /** Total attempts for idempotent GETs on 429/502/503/504 and transient network errors (default 3). */
+  /** Total attempts for GETs on 429/500/502/503/504 and transient network errors (default 3). Changes are sent once. */
   maxAttempts?: number;
   /** Base delay of the exponential backoff between retries (default 500 ms). */
   retryBaseDelayMs?: number;
@@ -30,33 +36,39 @@ export interface StripeClientOptions {
    * the response is returned to the caller instead.
    */
   retryBudgetMs?: number;
-  /** Allow a base URL outside UPSTREAM_HOST_SUFFIXES (env STRIPE_ALLOW_CUSTOM_BASE_URL=true). */
+  /** Allow a base URL outside api.stripe.com (env STRIPE_ALLOW_CUSTOM_BASE_URL=true). */
   allowCustomBaseUrl?: boolean;
+  /** Injectable for tests: makes the Idempotency-Key of a change sent without one. */
+  newIdempotencyKey?: () => string;
   /** Injectable for tests. */
   sleep?: (ms: number) => Promise<void>;
 }
 
 export type QueryValue = string | number | boolean | null | undefined;
+export type Query = Record<string, QueryValue | readonly QueryValue[]>;
 
-type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+type HttpMethod = 'GET' | 'POST' | 'DELETE';
 
-/** Header that carries the API key. Change it to match the upstream API; error text redaction follows it. */
-export const API_KEY_HEADER = 'X-API-Key';
+/** Header that carries the key (as `Bearer <key>`); error text redaction follows it. */
+export const API_KEY_HEADER = 'Authorization';
 
-/**
- * Hosts the API key may be sent to (exact host or any subdomain), e.g.
- * ['api.vendor.com']. Empty: any https host. Loopback http is always allowed
- * for local mocks.
- */
-export const UPSTREAM_HOST_SUFFIXES: readonly string[] = [];
+/** The Stripe API version every request asks for, so answers keep one shape whatever the account's default is. */
+export const STRIPE_API_VERSION = '2026-09-30.endive';
+
+/** Where Stripe's API answers. */
+export const DEFAULT_BASE_URL = 'https://api.stripe.com';
+
+/** Hosts the key may be sent to (exact host or any subdomain). Loopback http is always allowed for local mocks. */
+export const UPSTREAM_HOST_SUFFIXES: readonly string[] = ['api.stripe.com'];
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
 const MAX_RESPONSE_BYTES_LIMIT = 100 * 1024 * 1024;
+/** How much of an error body is read to find Stripe's error code; the rest is discarded unread. */
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
 
-const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 /** Largest delay accepted by Node timers. */
 const MAX_TIMER_MS = 2_147_483_647;
-/** Error codes (on `error.cause`) of connection-level failures worth retrying. */
 /** System error codes a network error may name: a fixed list, so no other text from a cause is ever shown. */
 const SHOWN_NETWORK_CODES: ReadonlySet<string> = new Set([
   'ECONNRESET',
@@ -96,21 +108,127 @@ const TRANSIENT_NETWORK_CODES = new Set([
 ]);
 
 /**
- * The client as handed to tool handlers. Read-only tools get a view whose
- * non-GET methods throw (see readOnlyClient), so the write gate does not
- * depend on tool annotations alone.
+ * The changes this server can ever send: method and path template (`{id}` is
+ * one path segment). Anything else is refused by the client before it is
+ * sent, whatever a tool asks for. Nothing here creates a payout or a
+ * transfer, touches a connected account, an external or bank account, the
+ * account's settings, Treasury, Issuing, webhook endpoints or API keys.
  */
-export interface UpstreamClient {
-  get<T>(path: string, query?: Record<string, QueryValue>): Promise<T>;
-  post<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>;
-  patch<T>(path: string, body?: unknown): Promise<T>;
+export const ALLOWED_WRITES: ReadonlyArray<readonly ['POST' | 'DELETE', string]> = Object.freeze([
+  ['POST', '/v1/customers'],
+  ['POST', '/v1/customers/{id}'],
+  ['POST', '/v1/invoices'],
+  ['POST', '/v1/invoices/{id}'],
+  ['DELETE', '/v1/invoices/{id}'],
+  ['POST', '/v1/invoices/{id}/finalize'],
+  ['POST', '/v1/invoices/{id}/send'],
+  ['POST', '/v1/invoices/{id}/void'],
+  ['POST', '/v1/invoices/{id}/pay'],
+  ['POST', '/v1/invoices/{id}/mark_uncollectible'],
+  ['POST', '/v1/invoiceitems'],
+  ['DELETE', '/v1/invoiceitems/{id}'],
+  ['POST', '/v1/credit_notes'],
+  ['POST', '/v1/credit_notes/{id}/void'],
+  ['POST', '/v1/products'],
+  ['POST', '/v1/products/{id}'],
+  ['POST', '/v1/prices'],
+  ['POST', '/v1/prices/{id}'],
+  ['POST', '/v1/subscriptions/{id}'],
+  ['DELETE', '/v1/subscriptions/{id}'],
+  ['POST', '/v1/refunds'],
+  ['POST', '/v1/payment_intents/{id}/capture'],
+  ['POST', '/v1/payment_intents/{id}/cancel'],
+  ['POST', '/v1/payment_links'],
+  ['POST', '/v1/payment_links/{id}'],
+  ['POST', '/v1/disputes/{id}'],
+  ['POST', '/v1/disputes/{id}/close'],
+] as const);
+
+/**
+ * Fields no change may carry, at any depth: each chooses or changes who gets
+ * money (a payout's or transfer's destination, a connected account, fees to a
+ * platform, a refund sent somewhere else than to the payer), or the bank
+ * details and payment sources money is drawn from or paid to. The tools never
+ * build them; the client refuses a body that holds one all the same.
+ */
+export const FORBIDDEN_FIELDS: ReadonlySet<string> = new Set([
+  'destination',
+  'transfer_data',
+  'transfer_group',
+  'on_behalf_of',
+  'application_fee_amount',
+  'application_fee_percent',
+  'reverse_transfer',
+  'refund_application_fee',
+  'instructions_email',
+  'origin',
+  'payout_method',
+  'bank_account',
+  'external_account',
+  'source',
+  'default_source',
+  'card',
+  'payment_method',
+  'default_payment_method',
+  'mandate',
+  'balance',
+  'cash_balance',
+  'default_bank_account',
+  'default_card',
+  'default_alipay_account',
+]);
+
+/** Fields refused on one path only: a refund goes to the payer, never to a customer's balance. */
+const FORBIDDEN_BY_PATH: ReadonlyArray<readonly [string, readonly string[]]> = [['/v1/refunds', ['customer', 'currency']]];
+
+const WRITE_PATTERNS = ALLOWED_WRITES.map(
+  ([method, template]) => [method, new RegExp(`^${template.replace(/\{id\}/g, '[A-Za-z0-9_-]{1,255}')}$`)] as const,
+);
+
+/** Whether the client would send this change at all. */
+export function isAllowedWrite(method: string, path: string): boolean {
+  return WRITE_PATTERNS.some(([allowed, pattern]) => allowed === method && pattern.test(path));
+}
+
+/** The first forbidden field in a body, at any depth, or undefined. */
+export function forbiddenField(path: string, body: unknown, depth = 0): string | undefined {
+  if (depth > 16 || body === null || typeof body !== 'object') return undefined;
+  const extra = depth === 0 ? (FORBIDDEN_BY_PATH.find(([p]) => p === path)?.[1] ?? []) : [];
+  if (Array.isArray(body)) {
+    for (const entry of body) {
+      const found = forbiddenField(path, entry, depth + 1);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+    if (value === undefined) continue;
+    if (FORBIDDEN_FIELDS.has(key) || extra.includes(key)) return key;
+    // Metadata keys are the account's own words (a key named source is fine there); its values are text.
+    if (key === 'metadata') continue;
+    const found = forbiddenField(path, value, depth + 1);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+export interface WriteOptions {
+  /** Sent as Idempotency-Key. Without it the client makes a new one for this change. */
+  idempotencyKey?: string;
 }
 
 /**
- * A view of the client that only allows GET. A read-only tool that needs a
- * POST (e.g. a search endpoint that takes a body) should get an explicit,
- * named method here rather than the full client.
+ * The client as handed to tool handlers. Read-only tools get a view whose
+ * change methods throw (see readOnlyClient), so the write gate does not
+ * depend on tool annotations alone.
  */
+export interface UpstreamClient {
+  get<T>(path: string, query?: Query): Promise<T>;
+  post<T>(path: string, body?: Record<string, unknown>, options?: WriteOptions): Promise<T>;
+  delete<T>(path: string, options?: WriteOptions): Promise<T>;
+}
+
+/** A view of the client that only allows GET. */
 export function readOnlyClient(client: UpstreamClient, toolName: string): UpstreamClient {
   const refuse = (method: string) => async () => {
     throw new Error(`Read-only tool ${toolName} attempted an upstream ${method}; refused.`);
@@ -118,27 +236,55 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
   return {
     get: (path, query) => client.get(path, query),
     post: refuse('POST'),
-    patch: refuse('PATCH'),
+    delete: refuse('DELETE'),
   };
 }
 
 /**
- * Client for the upstream API. Authenticates with a single API key header.
+ * Stripe's form encoding: nested objects as `a[b]=`, arrays as `a[0][b]=`.
+ * Undefined values are left out; null is sent as an empty value, which
+ * Stripe reads as "unset".
+ */
+export function encodeForm(body: Record<string, unknown>): string {
+  const params = new URLSearchParams();
+  const add = (prefix: string, value: unknown, depth: number): void => {
+    if (value === undefined) return;
+    if (depth > 8) throw new Error('Refused: the change is nested too deep. Nothing was sent.');
+    if (value === null) {
+      params.append(prefix, '');
+    } else if (Array.isArray(value)) {
+      value.forEach((entry, index) => add(`${prefix}[${index}]`, entry, depth + 1));
+    } else if (typeof value === 'object') {
+      for (const [key, entry] of Object.entries(value as Record<string, unknown>)) add(`${prefix}[${key}]`, entry, depth + 1);
+    } else {
+      params.append(prefix, String(value));
+    }
+  };
+  for (const [key, value] of Object.entries(body)) add(key, value, 0);
+  return params.toString();
+}
+
+/**
+ * Client for the Stripe API. Authenticates with `Authorization: Bearer` and
+ * asks for one API version (STRIPE_API_VERSION).
  *
  * Redirects are never followed, so the key cannot be forwarded to another
- * origin. Idempotent GETs are retried with backoff on throttling, gateway
- * errors and transient network failures; other methods are never retried.
- * A missing API key or base URL only fails when a request is made, so the
- * tool list can be read without credentials.
+ * origin. GETs are retried with backoff on throttling, server errors and
+ * transient network failures. A change (POST, DELETE) is sent exactly once,
+ * never repeated by the client, whatever happens: one that may have moved
+ * money is not repeated on a guess. Every POST carries an Idempotency-Key,
+ * so a caller that repeats a change with the same key gets it done only once.
+ * Only the changes in ALLOWED_WRITES are ever sent, and never with a field in
+ * FORBIDDEN_FIELDS.
  *
- * Each client owns a SecretRedactor holding its own key and key header;
- * errors raised by the client, and the audit and tool results of calls
- * made through it, are redacted with it.
+ * Each client owns a SecretRedactor holding its own key; errors raised by the
+ * client, and the audit and tool results of calls made through it, are
+ * redacted with it.
  */
 export class StripeClient implements UpstreamClient {
   readonly redactor: SecretRedactor;
   private readonly apiKey?: string;
-  readonly baseUrl?: string;
+  readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
   private readonly maxResponseBytes: number;
@@ -147,19 +293,14 @@ export class StripeClient implements UpstreamClient {
   private readonly retryBudgetMs: number;
   private readonly semaphore: Semaphore;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly newIdempotencyKey: () => string;
 
   constructor(options: StripeClientOptions = {}) {
     const credentialEnv = options.credentialEnv ?? process.env;
     this.apiKey = options.apiKey ?? readEnvString('STRIPE_API_KEY', credentialEnv);
     this.redactor = new SecretRedactor().addHeader(API_KEY_HEADER).addSecret(this.apiKey);
-    const baseUrl = options.baseUrl ?? readEnvString('STRIPE_BASE_URL', credentialEnv);
-    if (baseUrl !== undefined) {
-      this.baseUrl = trimTrailingSlash(baseUrl);
-      assertSafeBaseUrl(
-        this.baseUrl,
-        options.allowCustomBaseUrl ?? readEnvBoolean('STRIPE_ALLOW_CUSTOM_BASE_URL', false),
-      );
-    }
+    this.baseUrl = trimTrailingSlash(options.baseUrl ?? readEnvString('STRIPE_BASE_URL', credentialEnv) ?? DEFAULT_BASE_URL);
+    assertSafeBaseUrl(this.baseUrl, options.allowCustomBaseUrl ?? readEnvBoolean('STRIPE_ALLOW_CUSTOM_BASE_URL', false));
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.timeoutMs = intOption('timeoutMs', options.timeoutMs, 'STRIPE_TIMEOUT_MS', 30_000, 1, MAX_TIMER_MS);
     this.maxResponseBytes = intOption(
@@ -170,42 +311,59 @@ export class StripeClient implements UpstreamClient {
       1,
       MAX_RESPONSE_BYTES_LIMIT,
     );
-    this.semaphore = new Semaphore(
-      intOption('maxConcurrency', options.maxConcurrency, 'STRIPE_MAX_CONCURRENCY', 4, 1, 64),
-    );
+    this.semaphore = new Semaphore(intOption('maxConcurrency', options.maxConcurrency, 'STRIPE_MAX_CONCURRENCY', 4, 1, 64));
     this.maxAttempts = intOption('maxAttempts', options.maxAttempts, undefined, 3, 1, 10);
     this.retryBaseDelayMs = intOption('retryBaseDelayMs', options.retryBaseDelayMs, undefined, 500, 0, 60_000);
     this.retryBudgetMs = intOption('retryBudgetMs', options.retryBudgetMs, undefined, 10_000, 0, 600_000);
     this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)));
+    this.newIdempotencyKey = options.newIdempotencyKey ?? (() => `mcp-${randomUUID()}`);
   }
 
-  async get<T>(path: string, query?: Record<string, QueryValue>): Promise<T> {
-    return this.request<T>('GET', this.buildUrl(path, query));
+  async get<T>(path: string, query?: Query): Promise<T> {
+    return this.request<T>('GET', path, this.buildUrl(path, query));
   }
 
-  async post<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T> {
-    return this.request<T>('POST', this.buildUrl(path, query), body);
+  async post<T>(path: string, body: Record<string, unknown> = {}, options?: WriteOptions): Promise<T> {
+    this.assertWrite('POST', path, body);
+    return this.request<T>('POST', path, this.buildUrl(path), body, this.idempotencyKey(options));
   }
 
-  async patch<T>(path: string, body?: unknown): Promise<T> {
-    return this.request<T>('PATCH', this.buildUrl(path), body);
+  async delete<T>(path: string, options?: WriteOptions): Promise<T> {
+    this.assertWrite('DELETE', path, undefined);
+    return this.request<T>('DELETE', path, this.buildUrl(path), undefined, this.idempotencyKey(options));
   }
 
-  buildUrl(path: string, query?: Record<string, QueryValue>): string {
-    if (!this.baseUrl) {
-      throw new Error('Missing STRIPE_BASE_URL. Set it in the MCP server environment.');
-    }
+  buildUrl(path: string, query?: Query): string {
     const normalizedPath = path.startsWith('/') ? path : `/${path}`;
     const url = new URL(`${this.baseUrl}${normalizedPath}`);
-
     for (const [key, value] of Object.entries(query ?? {})) {
-      if (value === undefined || value === null || value === '') {
-        continue;
+      for (const entry of Array.isArray(value) ? value : [value]) {
+        if (entry === undefined || entry === null || entry === '') continue;
+        url.searchParams.append(key, String(entry));
       }
-      url.searchParams.set(key, String(value));
     }
-
     return url.toString();
+  }
+
+  private assertWrite(method: 'POST' | 'DELETE', path: string, body: Record<string, unknown> | undefined): void {
+    if (!isAllowedWrite(method, path)) {
+      throw new Error(`Refused: this server never sends that change to Stripe (${method}). Nothing was sent.`);
+    }
+    const field = forbiddenField(path, body);
+    if (field !== undefined) {
+      throw new Error(
+        `Refused: the change holds a field that chooses who gets money or touches bank details (${field}). Nothing was sent.`,
+      );
+    }
+  }
+
+  private idempotencyKey(options: WriteOptions | undefined): string {
+    const given = options?.idempotencyKey;
+    if (given === undefined) return this.newIdempotencyKey();
+    if (typeof given !== 'string' || !IDEMPOTENCY_KEY_PATTERN.test(given)) {
+      throw new Error('Refused: idempotencyKey must be 8-100 letters, digits, underscores or dashes. Nothing was sent.');
+    }
+    return given;
   }
 
   private headers(): Record<string, string> {
@@ -215,35 +373,48 @@ export class StripeClient implements UpstreamClient {
     return {
       Accept: 'application/json',
       'User-Agent': USER_AGENT,
-      [API_KEY_HEADER]: this.apiKey,
+      'Stripe-Version': STRIPE_API_VERSION,
+      [API_KEY_HEADER]: `Bearer ${this.apiKey}`,
     };
   }
 
-  private async request<T>(method: HttpMethod, url: string, body?: unknown): Promise<T> {
+  private async request<T>(
+    method: HttpMethod,
+    path: string,
+    url: string,
+    body?: Record<string, unknown>,
+    idempotencyKey?: string,
+  ): Promise<T> {
     const headers = this.headers();
     const init: RequestInit = { method, headers };
-    if (body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-      init.body = JSON.stringify(body);
+    if (idempotencyKey !== undefined) headers['Idempotency-Key'] = idempotencyKey;
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      init.body = encodeForm(body ?? {});
     }
 
     return this.execute(method, url, init, async response => {
       if (isRedirect(response.status)) {
         await discardBody(response);
-        throw new UpstreamRedirectError(this.redactor.redact(redirectRefusedMessage(response, method, url)), {
+        throw new UpstreamRedirectError(this.redactor.redact(redirectRefusedMessage(response, method)), {
           status: response.status,
           requestId: requestIdFrom(response.headers),
         });
       }
 
       if (!response.ok) {
-        // The body is the vendor's text: it is never read into an error, a result or an audit record.
-        await discardBody(response);
+        // Only Stripe's error type and code are read from the body, and kept only when they are on our fixed lists
+        // (errors.ts); the message and everything else are discarded.
+        const { type, code } = await readErrorCodes(response);
         throw new StripeHttpError({
           status: response.status,
           url: describeUrl(url),
           retryAfter: response.headers.get('retry-after') ?? undefined,
           requestId: requestIdFrom(response.headers),
+          errorType: type,
+          errorCode: code,
+          change: method !== 'GET',
+          path,
         });
       }
 
@@ -253,9 +424,9 @@ export class StripeClient implements UpstreamClient {
 
   /**
    * Run one logical request: limit concurrency, apply the timeout, and retry
-   * idempotent GETs on retryable statuses and transient network errors
-   * within the retry budget. `handle` runs while the concurrency slot is
-   * held, so body reads count against it.
+   * GETs on retryable statuses and transient network errors within the retry
+   * budget. A change is attempted once. `handle` runs while the concurrency
+   * slot is held, so body reads count against it.
    */
   private async execute<R>(
     method: HttpMethod,
@@ -278,7 +449,7 @@ export class StripeClient implements UpstreamClient {
         } catch (error) {
           delayMs = canRetry && isTransientNetworkError(error) ? this.retryDelay(attempt, undefined, slept) : undefined;
           if (delayMs === undefined) {
-            throw this.transportError(method, url, error);
+            throw this.transportError(method, error);
           }
         }
 
@@ -290,16 +461,15 @@ export class StripeClient implements UpstreamClient {
             try {
               return await handle(response);
             } catch (error) {
-              // Failures while reading the body surface as raw fetch errors.
               if (isTimeoutError(error)) {
-                throw this.transportError(method, url, error);
+                throw this.transportError(method, error);
               }
               if (!isTransientNetworkError(error)) {
                 throw error;
               }
               delayMs = canRetry ? this.retryDelay(attempt, undefined, slept) : undefined;
               if (delayMs === undefined) {
-                throw this.transportError(method, url, error);
+                throw this.transportError(method, error);
               }
             }
           }
@@ -308,33 +478,32 @@ export class StripeClient implements UpstreamClient {
       } finally {
         release();
       }
-      // Wait outside the concurrency slot.
       const wait = delayMs ?? 0;
       slept += wait;
       await this.sleep(wait);
     }
   }
 
-  /**
-   * Delay before the next attempt: exponential backoff with jitter, or the
-   * server's Retry-After if longer. Undefined when the wait would exceed the
-   * remaining retry budget (the caller then gives up).
-   */
   private retryDelay(attempt: number, retryAfterMs: number | undefined, slept: number): number | undefined {
     const backoff = this.retryBaseDelayMs * 2 ** (attempt - 1) + Math.random() * this.retryBaseDelayMs;
     const delay = Math.max(backoff, retryAfterMs ?? 0);
     return slept + delay > this.retryBudgetMs ? undefined : delay;
   }
 
-  // Our own words with the method only: the address is configuration and is not quoted.
-  private transportError(method: HttpMethod, _url: string, error: unknown): Error {
+  // Our own words with the method only. A change that got no answer may still have been carried out by Stripe.
+  private transportError(method: HttpMethod, error: unknown): Error {
+    const uncertain =
+      method === 'GET'
+        ? ''
+        : ' The change may have been carried out: look it up before trying again, and repeat it only with the same idempotencyKey.';
     if (isTimeoutError(error)) {
-      return new Error(this.redactor.redact(`Stripe API request timed out after ${this.timeoutMs} ms (${method}).`));
+      return new Error(this.redactor.redact(`Stripe API request timed out after ${this.timeoutMs} ms (${method}).${uncertain}`));
     }
-    // Only a system error code (ECONNREFUSED, ENOTFOUND, ...) from the cause, never its message.
     const code = (error instanceof Error ? (error.cause as { code?: unknown } | undefined)?.code : undefined) ?? undefined;
     const shown = typeof code === 'string' && SHOWN_NETWORK_CODES.has(code) ? ` (${code})` : '';
-    return new Error(this.redactor.redact(`Network error calling the Stripe API (${method})${shown}.`), { cause: error });
+    return new Error(this.redactor.redact(`Network error calling the Stripe API (${method})${shown}.${uncertain}`), {
+      cause: error,
+    });
   }
 }
 
@@ -349,7 +518,6 @@ function intOption(
 ): number {
   if (value !== undefined) {
     if (!Number.isSafeInteger(value) || value < min || value > max) {
-      // The value is not quoted: an option may hold a secret put there by mistake.
       throw new ConfigError(`${optionName} must be an integer between ${min} and ${max}.`);
     }
     return value;
@@ -377,7 +545,7 @@ class Semaphore {
       released = true;
       const next = this.waiters.shift();
       if (next) {
-        next(); // hand the slot over directly
+        next();
       } else {
         this.active -= 1;
       }
@@ -390,11 +558,8 @@ function isRedirect(status: number): boolean {
 }
 
 /** The redirect's Location is the vendor's text and is never quoted; only the status and our own request. */
-function redirectRefusedMessage(response: Response, method: HttpMethod, _url: string): string {
-  return (
-    `Stripe API responded with a redirect (HTTP ${response.status}) for ${method}; ` +
-    'redirects are not followed. Check STRIPE_BASE_URL.'
-  );
+function redirectRefusedMessage(response: Response, method: HttpMethod): string {
+  return `Stripe API responded with a redirect (HTTP ${response.status}) for ${method}; redirects are not followed.`;
 }
 
 function isTimeoutError(error: unknown): boolean {
@@ -468,6 +633,24 @@ async function discardBody(response: Response): Promise<void> {
   }
 }
 
+/**
+ * Stripe's error `type` and `code` from an error body, as raw strings; StripeHttpError keeps them only when they are
+ * on its fixed lists. Anything that goes wrong while reading gives nothing: the error is still the HTTP status.
+ */
+async function readErrorCodes(response: Response): Promise<{ type?: string; code?: string }> {
+  try {
+    const { bytes, exceeded } = await readUpTo(response, MAX_ERROR_BODY_BYTES);
+    if (exceeded) return {};
+    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { error?: { type?: unknown; code?: unknown } };
+    const type = typeof parsed?.error?.type === 'string' ? parsed.error.type : undefined;
+    const code = typeof parsed?.error?.code === 'string' ? parsed.error.code : undefined;
+    return { type, code };
+  } catch {
+    await discardBody(response);
+    return {};
+  }
+}
+
 /** Successful bodies are read up to maxBytes; a larger response is an error, not a truncated result. */
 async function readResponseBody(response: Response, maxBytes: number): Promise<unknown> {
   const declared = Number(response.headers.get('content-length') ?? 0);
@@ -479,8 +662,6 @@ async function readResponseBody(response: Response, maxBytes: number): Promise<u
   try {
     read = await readUpTo(response, maxBytes);
   } catch (error) {
-    // A timeout or a dropped connection goes on to execute(), which reports it as a transport error. Anything else
-    // thrown while reading the body is replaced by a fixed text: its message is not ours.
     if (isTimeoutError(error) || isTransientNetworkError(error)) {
       throw error;
     }
@@ -531,21 +712,15 @@ function assertSafeBaseUrl(baseUrl: string, allowCustomHost: boolean): void {
 
   if (parsed.protocol !== 'https:') {
     throw new ConfigError(
-      // The scheme is not quoted: it is part of a configuration value.
       'Refusing to send the API key over a scheme other than https://. Use https:// (loopback http:// is allowed for local mocks).',
     );
   }
 
   const host = parsed.hostname.toLowerCase();
-  if (
-    UPSTREAM_HOST_SUFFIXES.length === 0 ||
-    allowCustomHost ||
-    UPSTREAM_HOST_SUFFIXES.some(suffix => host === suffix || host.endsWith(`.${suffix}`))
-  ) {
+  if (allowCustomHost || UPSTREAM_HOST_SUFFIXES.some(suffix => host === suffix || host.endsWith(`.${suffix}`))) {
     return;
   }
 
-  // The host is not quoted: it is a configuration value.
   throw new ConfigError(
     `Refusing to send the API key to that host: STRIPE_BASE_URL must be on ${UPSTREAM_HOST_SUFFIXES.join(', ')}. ` +
       'Set STRIPE_ALLOW_CUSTOM_BASE_URL=true to allow another host.',

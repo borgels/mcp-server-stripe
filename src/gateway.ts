@@ -18,8 +18,12 @@ import {
   STRIPE_TOOLS,
   executeTool,
   findTool,
+  logFieldValue,
+  validateCall,
   validateStartupConfig,
   type CallContext,
+  type StripeChangeAction,
+  type StripeChangeSpec,
   type ToolDefinition,
   type UpstreamOperation,
 } from './tools/stripe.js';
@@ -31,10 +35,12 @@ import {
  * instance policy and audit are shared with the MCP server in
  * src/tools/stripe.ts.
  *
- * Several gateway instances (for stripe one per tenant) can run in one
- * process. Each instance uses only the credentials passed to
- * createStripeGateway (never STRIPE_API_KEY or STRIPE_BASE_URL from the
- * environment) and redacts errors with its own secrets only.
+ * One instance per Stripe account (per tenant); several can run in one
+ * process. Each instance uses only the key passed to createStripeGateway
+ * (never STRIPE_API_KEY or STRIPE_BASE_URL from the environment), sends it
+ * only to api.stripe.com, and redacts errors with its own secrets only. The
+ * key is a restricted key the customer made, or the access token of a Stripe
+ * App the customer installed (OAuth); refreshing that token is the host's job.
  *
  * Instance policy (writes, disabled tools, audit) comes from the host when it
  * passes `policy`: that instance then reads none of STRIPE_ENABLE_WRITES,
@@ -43,10 +49,32 @@ import {
  * `policy` the instance uses the environment, as the MCP server does. Limits
  * (timeouts, retries) are still read from the environment and apply to every
  * instance.
+ *
+ * What no policy can turn on (see stripeNeverOffered): anything that chooses
+ * or changes who gets money (a payout, a transfer, a connected account, a
+ * refund sent anywhere but back to the payer), bank details and payment
+ * methods, the account's settings, and deleting anything but a draft.
  */
 
 export type { AuditSink, InstancePolicy } from './stripe/policy.js';
 export { ACT_AS_REFUSALS, ACT_AS_TEXTS } from './act-as.js';
+export type { StripeChangeAction, StripeChangeSpec, StripeLogField, StripeLogFieldType } from './tools/stripe.js';
+export { ALLOWED_WRITES, FORBIDDEN_FIELDS, STRIPE_API_VERSION } from './stripe/client.js';
+
+/**
+ * What this server never does, whatever the policy, with the reason. No tool
+ * exists for these, and the client refuses such a request before it is sent
+ * (ALLOWED_WRITES, FORBIDDEN_FIELDS). For a host that lists what is fixed.
+ */
+export const stripeNeverOffered: ReadonlyArray<{ readonly what: string; readonly reason: string }> = Object.freeze([
+  { what: 'Create, cancel or reverse a payout, or choose its destination', reason: 'chooses who gets money' },
+  { what: 'Transfers and anything with connected accounts (Connect)', reason: 'chooses who gets money' },
+  { what: 'A refund to anyone but the payer (instructions e-mail, customer balance, reversed transfers)', reason: 'chooses who gets money' },
+  { what: 'Change bank accounts, cards or payment methods, or payment sources', reason: 'bank details' },
+  { what: "Change the customer's credit or cash balance directly", reason: 'moves money outside an invoice or credit note' },
+  { what: "Change the account's settings, API keys, webhooks, Treasury or Issuing", reason: 'settings in the system' },
+  { what: 'Delete a customer, a finalized invoice, a product or price with history', reason: 'deletes something with history' },
+].map(entry => Object.freeze(entry)));
 
 /** The person a call is made for (CallContext.actAs; see src/act-as.ts). */
 export type GatewayActAs = ActAs;
@@ -124,13 +152,88 @@ export interface GatewayToolCatalogEntry {
    * (`broad`), false unless a tool declares it.
    */
   readonly broad: boolean;
+  /**
+   * True for a tool that moves money or releases money held for the account (a refund, a capture, a cancelled
+   * authorization, an invoice collected now, a credit note that can refund, an accepted dispute). From the tool's
+   * `change.movesMoney`. No tool, money or not, can choose or change who gets the money.
+   */
+  readonly movesMoney: boolean;
+  /**
+   * The same as movesMoney, under the name hosts built from the server template read. Whether a person confirms a
+   * change is the host's decision; this server asks for no confirmation.
+   */
+  readonly requiresConfirmation: boolean;
+  /**
+   * Write tools only: what the change does, for a host that logs a change before it is sent. `logFields` are the
+   * input fields that identify it, each with the one type its value must have (Stripe ids, amounts, currencies,
+   * flags, words from fixed lists and the names of given fields in clear; never names, e-mail addresses or free
+   * text). resolveStripeChange returns their values.
+   */
+  readonly change?: StripeChangeSpec;
+}
+
+/** What a write tool call will change, resolved from its input before anything is sent. */
+export interface StripeChange {
+  readonly tool: string;
+  readonly action: StripeChangeAction;
+  readonly record: string;
+  readonly movesMoney: boolean;
+  /**
+   * The values of the tool's `logFields` that are present and have their field's type. A value of the wrong type is
+   * left out, so a name or a free text can never reach the values.
+   */
+  readonly values: Readonly<Record<string, string | number | boolean>>;
+}
+
+export type StripeChangeResolution = { readonly ok: true; readonly change: StripeChange } | { readonly ok: false; readonly reason: string };
+
+/**
+ * Resolves what a write tool call will change, for a host that logs the change before the call runs: the action, the
+ * record kind, whether it moves money, and the values of the tool's `logFields`. Refuses read tools, unknown tools and
+ * invalid input, as callTool does.
+ */
+export function resolveStripeChange(
+  toolName: string,
+  input: GatewayJsonObject = {},
+  options: { redactor?: SecretRedactor } = {},
+): StripeChangeResolution {
+  const name = typeof toolName === 'string' ? toolName.trim() : '';
+  const tool = name ? findTool(`${TOOL_PREFIX}${stripPrefix(name)}`) : undefined;
+  if (!tool) return { ok: false, reason: 'Unsupported Stripe gateway tool.' };
+  if (!tool.change) return { ok: false, reason: `${stripPrefix(tool.name)} is not a write tool.` };
+  const valid = validateCall(tool, input);
+  if (!valid.ok) return { ok: false, reason: `Invalid input for ${stripPrefix(tool.name)}.` };
+  const values: Record<string, string | number | boolean> = {};
+  for (const field of tool.change.logFields) {
+    const value = logFieldValue(field.type, field.type === 'fields' ? valid.data : valid.data[field.name]);
+    if (value === undefined) continue;
+    // A secret put in a field by mistake never reaches the host's log.
+    if (options.redactor && leaksSecret(String(value), options.redactor)) continue;
+    values[field.name] = value;
+  }
+  return {
+    ok: true,
+    change: Object.freeze({
+      tool: stripPrefix(tool.name),
+      action: tool.change.action,
+      record: tool.change.record,
+      movesMoney: tool.change.movesMoney,
+      values: Object.freeze(values),
+    }),
+  };
 }
 
 export interface StripeGatewayOptions extends Omit<StripeClientOptions, 'apiKey' | 'baseUrl' | 'credentialEnv'> {
-  /** API key of this instance. Required; never read from the environment. */
+  /**
+   * The secret of this instance: a restricted key or a secret key of the Stripe account, or the OAuth access token
+   * of the Stripe App installed on it. Required; never read from the environment. Sent only to api.stripe.com.
+   */
   apiKey: string;
-  /** API base URL of this instance. Required; never read from the environment. */
-  baseUrl: string;
+  /**
+   * API base URL. Default https://api.stripe.com; under a host's policy only that host (or a loopback address, for a
+   * local mock) is accepted. Never read from the environment.
+   */
+  baseUrl?: string;
   /**
    * Instance policy from the host. When given, the instance reads no policy
    * or audit variables from the environment (see InstancePolicy). A host
@@ -195,11 +298,15 @@ export const stripeToolCatalog: readonly GatewayToolCatalogEntry[] = deepFreeze(
     ...toGatewayDefinition(tool),
     upstream: tool.upstream.map(operation => ({ ...operation })),
     broad: tool.broad === true,
+    movesMoney: tool.change?.movesMoney === true,
+    requiresConfirmation: tool.change?.movesMoney === true,
+    ...(tool.change ? { change: { ...tool.change, logFields: tool.change.logFields.map(field => ({ ...field })) } } : {}),
   })),
 );
 
-function requiredCredential(options: StripeGatewayOptions, name: 'apiKey' | 'baseUrl'): string {
+function requiredCredential(options: StripeGatewayOptions, name: 'apiKey' | 'baseUrl'): string | undefined {
   const value: unknown = (options as Partial<StripeGatewayOptions> | undefined)?.[name];
+  if (name === 'baseUrl' && value === undefined) return undefined;
   if (typeof value !== 'string' || value.trim() === '') {
     throw new ConfigError(
       `createStripeGateway requires options.${name}. Embedded instances do not read credentials from the environment.`,
@@ -214,8 +321,8 @@ function requiredCredential(options: StripeGatewayOptions, name: 'apiKey' | 'bas
 }
 
 /**
- * Create one gateway instance. `apiKey` and `baseUrl` are required and
- * are the only credentials the instance uses; a missing value fails here.
+ * Create one gateway instance for one Stripe account. `apiKey` is required
+ * and is the only credential the instance uses; a missing key fails here.
  */
 export function createStripeGateway(options: StripeGatewayOptions) {
   let apiKey: string | undefined;
@@ -225,7 +332,7 @@ export function createStripeGateway(options: StripeGatewayOptions) {
   const secrets = typeof given === 'string' ? [given, given.trim()] : [];
   try {
     // Admission first, before a redactor is built from the key.
-    apiKey = requiredCredential(options, 'apiKey');
+    apiKey = requiredCredential(options, 'apiKey') as string;
     guard = new SecretRedactor().addSecret(apiKey);
     // The fixed outputs of the sink check (src/fallbacks.ts) must hold no piece of the key.
     if (leaksSecret(fixedOutputs(), guard)) {
@@ -281,6 +388,10 @@ function buildGateway(options: StripeGatewayOptions, apiKey: string) {
     runInCallScope({ ...(policy ? { policy } : {}), redactor, ...(actAs ? { actAs } : {}) }, work);
 
   return {
+    /** resolveStripeChange bound to this instance: a value that holds a piece of this instance's key is left out. */
+    resolveChange(toolName: string, input: GatewayJsonObject = {}): StripeChangeResolution {
+      return resolveStripeChange(toolName, input, { redactor });
+    },
     /** Tools enabled on this instance (the policy's or STRIPE_DISABLED_TOOLS' disabled tools are left out). */
     tools: underPolicy(() => stripeGatewayTools.filter(tool => !isToolDisabled(tool.name))),
     callTool(toolName: string, input: GatewayJsonObject = {}, context?: GatewayCallContext): Promise<GatewayToolResult> {

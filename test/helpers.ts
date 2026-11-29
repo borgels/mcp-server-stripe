@@ -6,7 +6,7 @@ import { StripeClient } from '../src/stripe/client.js';
 import { createStripeGateway } from '../src/gateway.js';
 import { createServer } from '../src/server.js';
 
-export const BASE = 'https://api.vendor.test/v1';
+export const BASE = 'https://api.stripe.com';
 
 export type Stub = { status?: number; body?: unknown; raw?: string };
 
@@ -28,6 +28,47 @@ export function stubFetch(routes: Record<string, Stub>) {
       status: stub.status ?? 200,
       headers: { 'content-type': 'application/json' },
     });
+  });
+}
+
+/**
+ * A fake Stripe: answers by path, with objects in the state each change expects (a payment waiting for capture, a
+ * succeeded charge, a draft invoice). `overrides` replaces the answer for a path (without query) and method.
+ * No real key or network is involved.
+ */
+export function fakeStripe(overrides: Record<string, Stub> = {}, state: { paymentStatus?: string; invoiceStatus?: string } = {}) {
+  return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const method = init?.method ?? 'GET';
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'request-id': 'req_TestRequest01' } });
+    const override = overrides[`${method} ${url.pathname}`];
+    if (override) return json(override.body, override.status ?? 200);
+    const p = url.pathname;
+    const id = p.split('/')[3] ?? 'x';
+    if (method === 'GET' && /^\/v1\/payment_intents\/[^/]+$/.test(p)) {
+      return json({
+        id,
+        object: 'payment_intent',
+        status: state.paymentStatus ?? 'requires_capture',
+        amount: 5000,
+        amount_capturable: 5000,
+        currency: 'dkk',
+        latest_charge: 'ch_fake1',
+      });
+    }
+    if (method === 'GET' && /^\/v1\/charges\/[^/]+$/.test(p)) {
+      return json({ id, object: 'charge', status: 'succeeded', amount_captured: 5000, amount_refunded: 1000, currency: 'dkk', disputed: false });
+    }
+    if (method === 'GET' && /^\/v1\/invoices\/[^/]+$/.test(p)) {
+      return json({ id, object: 'invoice', status: state.invoiceStatus ?? 'draft' });
+    }
+    if (method === 'GET' && /^\/v1\/invoiceitems\/[^/]+$/.test(p)) return json({ id, object: 'invoiceitem', invoice: 'in_fake1' });
+    if (method === 'GET' && /^\/v1\/disputes\/[^/]+$/.test(p)) return json({ id, object: 'dispute', status: 'needs_response' });
+    if (method === 'GET' && (p.endsWith('/search') || !/^\/v1\/[a-z_]+\/[^/]+$/.test(p) || p.endsWith('/lines') || p.endsWith('/line_items'))) {
+      if (p !== '/v1/balance' && p !== '/v1/credit_notes/preview') return json({ object: 'list', data: [{ id: 'obj_1' }], has_more: false });
+    }
+    return json({ id, object: 'fake' });
   });
 }
 

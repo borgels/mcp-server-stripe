@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- Redaction keeps Stripe ids whole: for a key in the current format
+  (`sk_`/`rk_`, mode, version digit, account id) the 6-character pieces are
+  taken only from the secret part after the prefix and the account id, so ids
+  of prices, payments, charges, refunds and invoices, which repeat the account
+  id, are no longer cut to `‹redacted›`. The whole key is still redacted. (#11)
+
 ## 0.1.0
 
 - First version, from the MCP server template (0.5.0). 59 tools for the

@@ -10,9 +10,9 @@
  *
  * Redaction is the second line: every instance redacts its key (the exact
  * value, its URL- and JSON-encoded forms, and any fragment of
- * FRAGMENT_LENGTH characters or more) from everything it returns, always on
- * structured values before they are serialised, and before anything is cut
- * short.
+ * FRAGMENT_LENGTH characters or more of its secret part, see fragmentStart)
+ * from everything it returns, always on structured values before they are
+ * serialised, and before anything is cut short.
  */
 
 /** Configured secrets shorter than this are not redacted by value (too likely to hit normal text). */
@@ -38,6 +38,35 @@ export function overlapsMarker(value: string): boolean {
     }
   }
   return false;
+}
+
+/**
+ * A Stripe secret or restricted key in the current format: `sk_` or `rk_`, the mode, a version digit and then
+ * the account id (Stripe's account ids start with `1`), followed by the secret part.
+ */
+const STRIPE_KEY_WITH_ACCOUNT = /^((?:sk|rk)_(?:test|live)_)[0-9]1[0-9A-Za-z]/;
+/**
+ * How much of such a key's body (after `sk_test_` and the like) is not secret: the version digit and the account
+ * id, which Stripe repeats in the ids of prices, payments, charges, refunds, invoices and in the account id
+ * itself. The account id is 16 characters today; the span leaves room for a longer one.
+ */
+export const STRIPE_ACCOUNT_SPAN = 24;
+/** The secret part left after the span must be at least this long, or every piece of the key is redacted. */
+export const MIN_SECRET_TAIL = 32;
+
+/**
+ * Where the pieces of a secret begin. The whole value is always redacted; its FRAGMENT_LENGTH pieces are taken
+ * only from the part that is secret. For a Stripe key in the current format (STRIPE_KEY_WITH_ACCOUNT) that is
+ * the tail after the prefix and STRIPE_ACCOUNT_SPAN characters: the prefix and the account id also stand in
+ * ordinary Stripe ids (`price_…`, `pi_…`, `ch_…`, `re_…`, `in_…`), so pieces of them would cut those ids to
+ * `‹redacted›` and make them useless in the next call. Any other value, and a Stripe key whose tail would be
+ * shorter than MIN_SECRET_TAIL, gives pieces from its whole length, as before.
+ */
+export function fragmentStart(value: string): number {
+  const match = STRIPE_KEY_WITH_ACCOUNT.exec(value);
+  if (!match) return 0;
+  const start = (match[1] ?? '').length + STRIPE_ACCOUNT_SPAN;
+  return value.length - start >= MIN_SECRET_TAIL ? start : 0;
 }
 
 /** Matches `<name>: <value>`, `<name>=<value>` and `"<name>": "<value>"` for one header (case-insensitive). */
@@ -74,7 +103,8 @@ export class SecretRedactor {
     }
     for (const form of new Set([value, encodeURIComponent(value), JSON.stringify(value).slice(1, -1)])) {
       this.secrets.add(form);
-      for (let i = 0; i + FRAGMENT_LENGTH <= form.length; i += 1) {
+      const start = fragmentStart(form);
+      for (let i = start; i + FRAGMENT_LENGTH <= form.length; i += 1) {
         this.fragments.add(form.slice(i, i + FRAGMENT_LENGTH));
       }
     }

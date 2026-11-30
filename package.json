@@ -1,6 +1,6 @@
 {
   "name": "mcp-server-stripe",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "mcpName": "io.github.borgels/mcp-server-stripe",
   "description": "Unofficial MCP server for the Stripe API: customers, payments, invoices, credit notes, subscriptions, refunds, disputes, payouts and the balance.",
   "type": "module",

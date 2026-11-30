@@ -48,9 +48,10 @@ const STRIPE_KEY_WITH_ACCOUNT = /^((?:sk|rk)_(?:test|live)_)[0-9]1[0-9A-Za-z]/;
 /**
  * How much of such a key's body (after `sk_test_` and the like) is not secret: the version digit and the account
  * id, which Stripe repeats in the ids of prices, payments, charges, refunds, invoices and in the account id
- * itself. The account id is 16 characters today; the span leaves room for a longer one.
+ * itself. Stripe's account ids are `acct_1` and 15 characters, so the version digit, the `1` and those 15
+ * characters make 17; every character after them is secret.
  */
-export const STRIPE_ACCOUNT_SPAN = 24;
+export const STRIPE_ACCOUNT_SPAN = 17;
 /** The secret part left after the span must be at least this long, or every piece of the key is redacted. */
 export const MIN_SECRET_TAIL = 32;
 

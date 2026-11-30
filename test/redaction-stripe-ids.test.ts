@@ -7,7 +7,7 @@ import { FRAGMENT_LENGTH, fragmentStart, MIN_SECRET_TAIL, redactDeep, SecretReda
 import { createStripeGateway } from '../src/gateway.js';
 import { BASE } from './helpers.js';
 
-const ACCOUNT = 'Fk3uVb8RzQa2Ws9Ty'; // a made-up account id, after its leading `1`
+const ACCOUNT = 'Fk3uVb8RzQa2Ws9'; // a made-up account id, after its leading `1` (15 characters, as Stripe's)
 const TAIL = 'Hn4Jm7Pq2Xc5Lr8Gd3Kv6Bw9Zt1Ny4Ue7Ic2Ob5Ah8Sf3Dg6Ej9Rk2Tl5Wm8Yp1Qs4Vx7Cz0Mu3Io6';
 const KEY = ['rk', 'test', `51${ACCOUNT}${TAIL}`].join('_');
 const PREFIX_LENGTH = 'rk_test_'.length;

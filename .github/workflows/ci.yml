@@ -55,12 +55,12 @@ jobs:
           node -e '
             const pkg = require("./package.json");
             const srv = require("./server.json");
-            const npm = srv.packages.find((p) => p.registryType === "npm") ?? {};
+            const npm = (srv.packages ?? []).find((p) => p.registryType === "npm");
             const checks = [
               ["package.json mcpName", pkg.mcpName, srv.name],
               ["server.json version", srv.version, pkg.version],
-              ["npm package identifier", npm.identifier, pkg.name],
-              ["npm package version", npm.version, pkg.version],
+              // Only once the package is on npm and server.json names it again.
+              ...(npm ? [["npm package identifier", npm.identifier, pkg.name], ["npm package version", npm.version, pkg.version]] : []),
             ];
             const bad = checks.filter(([, actual, expected]) => actual !== expected);
             for (const [what, actual, expected] of bad) console.error(`::error::${what} is ${actual}, expected ${expected}`);

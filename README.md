@@ -104,19 +104,26 @@ Whatever the configuration, no tool exists for these, and the client refuses suc
 
 ## Quick start
 
-Requires Node.js 22 or later and a Stripe key (a sandbox key to try it).
+Requires Node.js 22 or later and a Stripe key (a sandbox key to try it). The package is not on npm (the name `mcp-server-stripe` on npm belongs to another project); install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-stripe/releases) (replace `0.1.1` with the version you want):
+
+```bash
+npm install -g https://github.com/borgels/mcp-server-stripe/releases/download/v0.1.1/mcp-server-stripe-0.1.1.tgz
+```
+
+This puts the `mcp-server-stripe` command (the stdio server) on your PATH. Or build from source:
 
 ```bash
 git clone https://github.com/borgels/mcp-server-stripe.git
 cd mcp-server-stripe
 npm ci
 npm run build
+# the stdio server is then: node dist/transports/stdio.js
 ```
 
 Claude Code:
 
 ```bash
-claude mcp add stripe --env STRIPE_API_KEY=<restricted key> -- node /path/to/mcp-server-stripe/dist/transports/stdio.js
+claude mcp add stripe --env STRIPE_API_KEY=<restricted key> -- mcp-server-stripe
 ```
 
 Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio servers:
@@ -125,8 +132,7 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 {
   "mcpServers": {
     "stripe": {
-      "command": "node",
-      "args": ["/path/to/mcp-server-stripe/dist/transports/stdio.js"],
+      "command": "mcp-server-stripe",
       "env": {
         "STRIPE_API_KEY": "<restricted key>",
         "STRIPE_ENABLE_WRITES": "false"
@@ -136,7 +142,7 @@ Claude Desktop (`claude_desktop_config.json`), or any client that launches stdio
 }
 ```
 
-The npm name `mcp-server-stripe` belongs to another project; this server is not published to npm.
+From a source checkout, use `"command": "node"` with `"args": ["/path/to/mcp-server-stripe/dist/transports/stdio.js"]` instead.
 
 ### Docker and HTTP
 
@@ -266,8 +272,9 @@ To try it against a Stripe sandbox, create a restricted key there and run `STRIP
 
 ## Releasing
 
-1. Bump the version in `package.json`, `server.json` (`version` and the npm package `version`) and `src/version.ts`; tests and CI check that they agree. Update `CHANGELOG.md`. Merge.
-2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. `publish.yml` pushes the `vX.Y.Z` image.
+1. Bump the version in `package.json`, `server.json` (`version`) and `src/version.ts`; tests and CI check that they agree. Update `CHANGELOG.md`. Merge.
+2. Tag the merged commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. `release.yml` tests and packs the tarball and attaches it to a GitHub release for the tag; `publish.yml` pushes the `vX.Y.Z` image. Publishing to npm and the MCP Registry is off until the package is on npm (under another name, as `mcp-server-stripe` is taken there); the header of `.github/workflows/release.yml` says how to turn it on.
 
 ## License
 

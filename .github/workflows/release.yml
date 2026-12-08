@@ -1,33 +1,28 @@
 name: Release
 
-# Push a tag like `v1.2.3` (matching package.json and server.json) to publish
-# that version to npm and the MCP Registry. Both authenticate with the publish
-# job's GitHub OIDC token; no secrets are stored.
+# Push a tag like `v1.2.3` (matching package.json and server.json) to release
+# that version. The tarball is attached to a GitHub release for the tag, which
+# is where it is installed from:
+#   npm install -g https://github.com/<owner>/<repository>/releases/download/v1.2.3/<package>-1.2.3.tgz
 #
-# - npm: trusted publishing for this repository and this workflow file
-#   (release.yml), allowing `npm publish`. npm attaches provenance
-#   automatically when the repository is public; for a private repository the
-#   package is published without it.
-# - MCP Registry: `mcp-publisher login github-oidc` grants the namespace of
-#   the repository owner (io.github.<owner>/*). server.json is validated by
-#   ci.yml before anything is published.
-#
-# A version that is already on npm or in the MCP Registry is skipped there,
-# so a failed run can be re-run. Pre-release tags (`v1.2.3-rc.1`) go to the
-# npm dist-tag `next` and are not published to the MCP Registry.
-#
-# One-time bootstrap (npm cannot configure a trusted publisher for a package
-# that does not exist yet):
+# npm and the MCP Registry are skipped until the package has an npm account:
+# both steps run only when the repository variable NPM_PUBLISH is `true`.
+# The MCP Registry reads the server from the npm package, so it waits for npm.
+# To turn them on:
 #   1. Publish the first version by hand from a clean checkout of its commit:
 #      `npm login`, `npm ci`, `npm publish --access public`.
-#   2. Push its tag. npm is skipped; the version is published to the MCP
-#      Registry.
-#   3. Shortly before the next release, configure the trusted publisher
-#      (npm >= 11.15, account 2FA):
+#   2. Add the npm package entry back to server.json (registryType npm,
+#      identifier, version, runtimeHint npx, transport stdio and the
+#      environment variables); CI then checks it against package.json.
+#   3. Configure npm trusted publishing (npm >= 11.15, account 2FA):
 #        npm trust github <package> --file release.yml \
 #          --repo <owner>/<repository> --allow-publish
-#      A new configuration expires unless it completes a publish within two
-#      days.
+#      and set the repository variable NPM_PUBLISH=true. Both then
+#      authenticate with the publish job's GitHub OIDC token; no secrets are
+#      stored. A version that is already on npm or in the MCP Registry is
+#      skipped there, so a failed run can be re-run. Pre-release tags
+#      (`v1.2.3-rc.1`) go to the npm dist-tag `next` and are not published to
+#      the MCP Registry.
 #
 # Nothing is published from the template repository, or while the
 # placeholder server is still present (see .github/scripts/placeholder-ready.sh).
@@ -87,8 +82,8 @@ jobs:
             const tag = process.argv[1];
             const pkg = require("./package.json");
             const srv = require("./server.json");
-            const npm = srv.packages.find((p) => p.registryType === "npm") ?? {};
-            const versions = { "package.json": pkg.version, "server.json": srv.version, "server.json npm package": npm.version };
+            const npm = (srv.packages ?? []).find((p) => p.registryType === "npm");
+            const versions = { "package.json": pkg.version, "server.json": srv.version, ...(npm ? { "server.json npm package": npm.version } : {}) };
             const bad = Object.entries(versions).filter(([, v]) => v !== tag);
             for (const [file, v] of bad) console.error(`::error::${file} version ${v} does not match tag ${tag}`);
             process.exit(bad.length ? 1 : 0);
@@ -115,7 +110,8 @@ jobs:
     # GitHub-hosted runners. One short job per tagged release.
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # contents: write to create the GitHub release with the tarball.
+      contents: write
       id-token: write
     env:
       # Pinned; bumped by hand (MCP_PUBLISHER_VERSION also in ci.yml).
@@ -139,9 +135,34 @@ jobs:
           name: package
           path: ${{ runner.temp }}/package
 
+      # The installable tarball, attached to a release for the tag. A release
+      # that already exists (a re-run) gets the tarball replaced.
+      - name: GitHub release with the tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tarballs=("$RUNNER_TEMP"/package/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ]; then
+            echo "::error::expected one tarball, found ${#tarballs[@]}"
+            exit 1
+          fi
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${tarballs[0]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${tarballs[0]}" --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md." "${prerelease[@]}"
+          fi
+
       # Not sigstore/cosign-installer: it needs envsubst, which our own runners
       # do not have. Pinned by checksum; bumped by hand.
       - name: Install cosign
+        if: vars.NPM_PUBLISH == 'true'
         env:
           COSIGN_VERSION: v3.0.6
           COSIGN_SHA256: c956e5dfcac53d52bcf058360d579472f0c1d2d9b69f55209e256fe7783f4c74
@@ -154,6 +175,7 @@ jobs:
           echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
 
       - name: Download and verify mcp-publisher
+        if: vars.NPM_PUBLISH == 'true'
         run: |
           set -euo pipefail
           archive="mcp-publisher_linux_amd64.tar.gz"
@@ -169,6 +191,7 @@ jobs:
 
       # npm requires an explicit dist-tag for pre-release versions.
       - name: Publish to npm
+        if: vars.NPM_PUBLISH == 'true'
         run: |
           set -euo pipefail
           spec="$(node -p 'const p = require("./package.json"); `${p.name}@${p.version}`')"
@@ -190,7 +213,7 @@ jobs:
 
       # The registry reads mcpName from the published npm package.
       - name: Publish to the MCP Registry
-        if: ${{ !contains(github.ref_name, '-') }}
+        if: ${{ vars.NPM_PUBLISH == 'true' && !contains(github.ref_name, '-') }}
         run: |
           set -euo pipefail
           read -r name version < <(node -p 'const s = require("./server.json"); `${encodeURIComponent(s.name)} ${s.version}`')

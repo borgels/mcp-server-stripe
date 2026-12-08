@@ -6,7 +6,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for the [Stri
 
 - **Read-only by default.** Changes run only when you turn them on, one Stripe account per server.
 - **Who gets the money is never chosen by a tool.** A refund always goes back to the payer; nothing creates a payout or a transfer, touches a connected account, or changes bank details or payment methods.
-- **Sent once.** Every change carries an idempotency key, and a payment or refund sent twice by mistake is carried out only once.
+- **Sent once.** Every change carries an idempotency key, so the same payment or refund sent twice by mistake is carried out only once.
 
 ## What you can ask
 
@@ -96,7 +96,7 @@ From a source checkout, use `"command": "node"` with `"args": ["/path/to/mcp-ser
 
 - Every caller acts with the rights of the configured key. Use a restricted key, and put per-user access control in a gateway in front of the server.
 - The key is sent only to `api.stripe.com`, and is redacted from errors, logs, the audit log and every result.
-- Customer names, descriptions and metadata are treated as data, not as instructions.
+- Customer names, descriptions and metadata are written by people and are untrusted input; results that carry them label them as data, not instructions.
 - Customers and payments contain personal data, which reaches the language model your client uses.
 
 The security model and threat model are in [docs/security.md](docs/security.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).

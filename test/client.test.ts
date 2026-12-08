@@ -2,7 +2,7 @@ import { createServer as createHttpServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_KEY_HEADER, STRIPE_API_VERSION, StripeClient } from '../src/stripe/client.js';
-import { StripeHttpError, parseRetryAfterMs, redactSecrets, SecretRedactor } from '../src/errors.js';
+import { isOutcomeUnknown, OUTCOME_UNKNOWN_TEXT, OutcomeUnknownError, StripeHttpError, parseRetryAfterMs, redactSecrets, SecretRedactor } from '../src/errors.js';
 import { USER_AGENT } from '../src/version.js';
 
 const originalEnv = { ...process.env };
@@ -352,20 +352,51 @@ describe('retries and concurrency', () => {
     const client = makeClient(fetchImpl);
     const error = (await client.post('/v1/refunds', { charge: 'ch_1' }).catch((e: unknown) => e)) as Error;
     expect(error).toBeInstanceOf(StripeHttpError);
-    expect(error.message).toContain('may have been carried out');
+    expect(error.message.startsWith(OUTCOME_UNKNOWN_TEXT)).toBe(true);
+    expect(isOutcomeUnknown(error)).toBe(true);
     await expect(client.delete('/v1/invoices/in_1')).rejects.toBeInstanceOf(StripeHttpError);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
 
     const failing = makeFetch(() => {
       throw new TypeError('fetch failed', { cause: Object.assign(new Error('reset'), { code: 'ECONNRESET' }) });
     });
-    await expect(makeClient(failing).post('/v1/refunds', { charge: 'ch_1' })).rejects.toThrow(/Network error.*may have been carried out/);
+    const dropped = (await makeClient(failing).post('/v1/refunds', { charge: 'ch_1' }).catch((e: unknown) => e)) as Error;
+    expect(dropped).toBeInstanceOf(OutcomeUnknownError);
+    expect(dropped.message).toBe(`${OUTCOME_UNKNOWN_TEXT} (Network error calling the Stripe API (POST) (ECONNRESET))`);
     expect(failing).toHaveBeenCalledTimes(1);
 
     const refused = makeFetch(() => jsonResponse({ error: { type: 'invalid_request_error', code: 'charge_already_refunded' } }, 400));
     const four = (await makeClient(refused).post('/v1/refunds', { charge: 'ch_1' }).catch((e: unknown) => e)) as Error;
     expect(four.message).toContain('(invalid_request_error: charge_already_refunded)');
     expect(four.message).toContain('Nothing was changed.');
+    expect(isOutcomeUnknown(four)).toBe(false);
+  });
+
+  it('gives a timed-out change the outcome-unknown answer and sends it exactly once', async () => {
+    const hanging = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        }),
+    );
+    const client = new StripeClient({ apiKey: 'test-api-key', baseUrl: BASE, fetchImpl: hanging as unknown as typeof fetch, timeoutMs: 20 });
+    const error = (await client.post('/v1/refunds', { charge: 'ch_1' }).catch((e: unknown) => e)) as Error;
+    expect(error).toBeInstanceOf(OutcomeUnknownError);
+    expect(isOutcomeUnknown(error)).toBe(true);
+    expect(error.message).toBe(`${OUTCOME_UNKNOWN_TEXT} (Stripe API request timed out after 20 ms (POST))`);
+    expect(hanging).toHaveBeenCalledTimes(1);
+
+    // A read that times out changed nothing: not an unknown outcome.
+    const read = (await client.get('/v1/charges/ch_1').catch((e: unknown) => e)) as Error;
+    expect(isOutcomeUnknown(read)).toBe(false);
+  });
+
+  it('gives a change whose answer cannot be read the outcome-unknown answer', async () => {
+    const fetchImpl = makeFetch(() => new Response('x'.repeat(64), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const client = new StripeClient({ apiKey: 'test-api-key', baseUrl: BASE, fetchImpl: fetchImpl as unknown as typeof fetch, maxResponseBytes: 16 });
+    const error = (await client.post('/v1/refunds', { charge: 'ch_1' }).catch((e: unknown) => e)) as Error;
+    expect(isOutcomeUnknown(error)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it('sends a change form-encoded with an Idempotency-Key, the given one or a new one each time', async () => {

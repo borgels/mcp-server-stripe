@@ -10,7 +10,15 @@ import {
 } from './stripe/policy.js';
 import { ActAsRefusedError, actAsRefusalInForm, normaliseActAs, type ActAs, type ActAsRefusal } from './act-as.js';
 import { ConfigError } from './config-env.js';
-import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata } from './errors.js';
+import {
+  failureMetadata,
+  formatUnknownError,
+  isOutcomeUnknown,
+  redactDeep,
+  SecretRedactor,
+  vendorRequestId,
+  type FailureMetadata,
+} from './errors.js';
 import { fixedOutputs, withheldResult } from './fallbacks.js';
 import { admitsKey, keyRefusedText, leaksSecret, sealedError } from './key-admission.js';
 import {
@@ -60,6 +68,7 @@ export type { AuditSink, InstancePolicy } from './stripe/policy.js';
 export { ACT_AS_REFUSALS, ACT_AS_TEXTS } from './act-as.js';
 export type { StripeChangeAction, StripeChangeSpec, StripeLogField, StripeLogFieldType } from './tools/stripe.js';
 export { ALLOWED_WRITES, FORBIDDEN_FIELDS, STRIPE_API_VERSION } from './stripe/client.js';
+export { OUTCOME_UNKNOWN_TEXT } from './errors.js';
 
 /**
  * What this server never does, whatever the policy, with the reason. No tool
@@ -118,6 +127,13 @@ export interface GatewayToolResult {
    * tells the person in its own words; the text is fixed and never holds the email.
    */
   actAsRefused?: GatewayActAsRefusal;
+  /**
+   * On an error result only: true when a change may or may not have been carried out (it timed out, the connection
+   * dropped, Stripe answered with a 5xx, or the answer could not be read). The text then starts with the fixed
+   * OUTCOME_UNKNOWN_TEXT. The server never repeats such a change; a host must not either, and should treat the change
+   * as possibly done until it is looked up.
+   */
+  outcomeUnknown?: true;
 }
 
 export type GatewayCallContext = CallContext;
@@ -418,7 +434,9 @@ function buildGateway(options: StripeGatewayOptions, apiKey: string) {
                 JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
               ),
             );
-            return leaksSecret(final, redactor) ? withheldResult() : final;
+            if (!leaksSecret(final, redactor)) return final;
+            // Withheld whole, but a host still learns that the change may have been carried out.
+            return final.outcomeUnknown === true ? { ...withheldResult(), outcomeUnknown: true as const } : withheldResult();
           },
         ),
       actAs);
@@ -452,7 +470,8 @@ function buildGateway(options: StripeGatewayOptions, apiKey: string) {
       return jsonResult(text, data);
     } catch (error) {
       if (error instanceof ActAsRefusedError) return actAsRefused(error.refusal);
-      return errorResult(formatUnknownError(error, redactor), failureMetadata(error));
+      const result = errorResult(formatUnknownError(error, redactor), failureMetadata(error));
+      return isOutcomeUnknown(error) ? { ...result, outcomeUnknown: true } : result;
     }
   }
 }
@@ -501,10 +520,12 @@ function errorResult(text: string, failure?: GatewayFailure): GatewayToolResult 
  * still in the form of one (redaction can have changed it). Anything else is dropped, never passed on.
  */
 function withFailureInForm(result: GatewayToolResult): GatewayToolResult {
-  const { failure, actAsRefused: refusal, ...withoutRefusal } = result;
+  const { failure, actAsRefused: refusal, outcomeUnknown, ...withoutRefusal } = result;
   // The refusal stays only on an error result, and only as one of ours.
   const kept = result.isError ? actAsRefusalInForm(refusal) : undefined;
-  const rest: GatewayToolResult = kept ? { ...withoutRefusal, actAsRefused: kept } : withoutRefusal;
+  const refused: GatewayToolResult = kept ? { ...withoutRefusal, actAsRefused: kept } : withoutRefusal;
+  // The outcome-unknown mark stays only on an error result, and only as `true`.
+  const rest: GatewayToolResult = result.isError && outcomeUnknown === true ? { ...refused, outcomeUnknown: true } : refused;
   if (!result.isError || failure === undefined || failure === null || typeof failure !== 'object') return rest;
   const status = failure.httpStatus;
   if (typeof status !== 'number' || !Number.isInteger(status) || status < 100 || status > 599) return rest;

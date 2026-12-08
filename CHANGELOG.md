@@ -5,6 +5,11 @@
 - The package is not on npm: README and server.json no longer offer `npx`; install from the tarball on the GitHub
   release. `release.yml` attaches the tarball to a release for the tag and skips npm and the MCP Registry until the
   repository variable `NPM_PUBLISH` is `true`.
+- Money twice: a change whose outcome is unknown (timeout, dropped connection, 5xx, unreadable answer) now gives a
+  fixed answer that starts with `OUTCOME_UNKNOWN_TEXT`, with `outcomeUnknown: true` on the gateway result and in the
+  audit record; it is never repeated. Tools that move money derive their `Idempotency-Key` from the input when none is
+  given, so the same refund, capture, invoice payment, credit note or accepted dispute sent again is carried out once;
+  a new `reference` input tells a deliberately separate one apart.
 
 ## 0.1.1
 

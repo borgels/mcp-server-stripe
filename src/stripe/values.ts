@@ -78,6 +78,27 @@ export const idempotencyKeySchema = z
     'Optional operation key (8-100 letters, digits, underscores or dashes), sent as Idempotency-Key. When a change may have failed, look it up first; to repeat the same change, send the same key, and Stripe carries it out only once. Without it a new key is made for each call.',
   );
 
+/** The operation key of a tool that moves money: without one, the server derives it from the input. */
+export const moneyIdempotencyKeySchema = z
+  .string()
+  .regex(IDEMPOTENCY_KEY_PATTERN)
+  .optional()
+  .describe(
+    'Optional operation key (8-100 letters, digits, underscores or dashes), sent as Idempotency-Key. Without it the key is derived from the input (the tool, the payment or object, the amount and reference), so the same request sent again within 24 hours is carried out only once. To make a deliberately separate one with the same input, give a different reference.',
+  );
+
+/** What a caller writes to tell two deliberately separate money changes with the same input apart. */
+export const REFERENCE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+export const referenceSchema = z
+  .string()
+  .trim()
+  .regex(REFERENCE_PATTERN, 'must be 1-64 letters, digits, dots, colons, underscores or dashes')
+  .optional()
+  .describe(
+    'Optional reference of this request (1-64 letters, digits, dots, colons, underscores or dashes), e.g. a case or order number. The same input with the same reference is carried out only once; give a different reference only for a deliberately separate change of the same amount on the same object. Not sent to Stripe.',
+  );
+
 export function isIsoDate(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const match = ISO_DATE.exec(value);

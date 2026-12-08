@@ -297,7 +297,34 @@ export class StripeHttpError extends Error {
     this.requestId = vendorRequestId(input.requestId);
     this.errorType = errorType;
     this.errorCode = errorCode;
+    this.outcomeUnknown = input.change === true && input.status >= 500;
   }
+
+  /** True for a change answered with a 5xx: Stripe may or may not have carried it out (see OUTCOME_UNKNOWN_TEXT). */
+  readonly outcomeUnknown: boolean;
+}
+
+/**
+ * The fixed text of a change whose outcome is not known: it timed out, the connection dropped, Stripe answered with
+ * a 5xx, or the answer to it could not be read. The client never repeats such a change; with the same input a tool
+ * that moves money sends the same Idempotency-Key, so a repeat is carried out at most once.
+ */
+export const OUTCOME_UNKNOWN_TEXT =
+  'Outcome unknown: the change may or may not have been carried out. Look it up before doing anything else. Repeat it only with exactly the same input, so it cannot be carried out twice; the server never repeats it on its own.';
+
+/** A change that got no usable answer (timeout, dropped connection, unreadable answer): OUTCOME_UNKNOWN_TEXT and our own words on why. */
+export class OutcomeUnknownError extends Error {
+  readonly outcomeUnknown = true as const;
+
+  constructor(why: string, options?: { cause?: unknown }) {
+    super(`${OUTCOME_UNKNOWN_TEXT} (${why})`, options);
+    this.name = 'OutcomeUnknownError';
+  }
+}
+
+/** Whether an error says that a change may or may not have been carried out. */
+export function isOutcomeUnknown(error: unknown): boolean {
+  return (error instanceof OutcomeUnknownError || error instanceof StripeHttpError) && error.outcomeUnknown === true;
 }
 
 /**
@@ -395,15 +422,12 @@ export function httpErrorMessage(
 ): string {
   const retryMs = parseRetryAfterMs(retryAfter);
   const codes = [knownErrorType(details.errorType), knownErrorCode(details.errorCode)].filter(Boolean).join(': ');
-  const outcome = !details.change
-    ? undefined
-    : status >= 500
-      ? 'The change may have been carried out: look it up before trying again, and repeat it only with the same idempotencyKey.'
-      : 'Nothing was changed.';
+  const unknown = details.change === true && status >= 500;
   return [
+    unknown ? OUTCOME_UNKNOWN_TEXT : undefined,
     `Stripe API request failed with HTTP ${status}${codes ? ` (${codes})` : ''}`,
     Object.hasOwn(STATUS_HINTS, status) ? STATUS_HINTS[status] : undefined,
-    outcome,
+    details.change === true && !unknown ? 'Nothing was changed.' : undefined,
     retryMs === undefined ? undefined : `retry-after=${Math.ceil(retryMs / 1000)}s`,
   ]
     .filter(Boolean)

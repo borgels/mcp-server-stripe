@@ -18,12 +18,16 @@ describe('version and package metadata', () => {
     const server = readJson('../server.json') as {
       name: string;
       version: string;
-      packages: Array<{ registryType: string; identifier: string; version: string }>;
+      packages?: Array<{ registryType: string; identifier: string; version: string }>;
     };
     expect(server.name).toBe(pkg.mcpName);
     expect(server.version).toBe(pkg.version);
-    const npm = server.packages.find(p => p.registryType === 'npm');
-    expect(npm?.identifier).toBe(pkg.name);
-    expect(npm?.version).toBe(pkg.version);
+    // Not on npm yet: server.json names no npm package, so nothing promises `npx`. When it is published, the npm
+    // package entry comes back and must name this package and version.
+    const npm = server.packages?.find(p => p.registryType === 'npm');
+    if (npm) {
+      expect(npm.identifier).toBe(pkg.name);
+      expect(npm.version).toBe(pkg.version);
+    }
   });
 });

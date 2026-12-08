@@ -8,45 +8,5 @@
     "source": "github"
   },
   "version": "0.1.1",
-  "packages": [
-    {
-      "registryType": "npm",
-      "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "mcp-server-stripe",
-      "version": "0.1.1",
-      "runtimeHint": "npx",
-      "transport": {
-        "type": "stdio"
-      },
-      "environmentVariables": [
-        {
-          "name": "STRIPE_API_KEY",
-          "description": "A restricted key (recommended), a secret key, or a Stripe App's OAuth access token.",
-          "isRequired": true,
-          "isSecret": true
-        },
-        {
-          "name": "STRIPE_BASE_URL",
-          "description": "Base URL of the Stripe API (default https://api.stripe.com); only for a local mock.",
-          "isRequired": false,
-          "placeholder": "https://api.stripe.com"
-        },
-        {
-          "name": "STRIPE_ENABLE_WRITES",
-          "description": "Enable the change tools (invoices, refunds, subscriptions, ...).",
-          "format": "boolean",
-          "default": "false"
-        },
-        {
-          "name": "STRIPE_DISABLED_TOOLS",
-          "description": "Comma-separated tool names to disable."
-        },
-        {
-          "name": "STRIPE_AUDIT_LOG",
-          "description": "Path of the JSONL audit log. Change tools refuse to run if it cannot be written.",
-          "format": "filepath"
-        }
-      ]
-    }
-  ]
+  "websiteUrl": "https://github.com/borgels/mcp-server-stripe#quick-start"
 }

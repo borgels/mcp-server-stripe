@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { ConfigError, readEnvBoolean, readEnvInteger, readEnvString, type Env } from '../config-env.js';
-import { StripeHttpError, describeUrl, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
+import { OutcomeUnknownError, StripeHttpError, describeUrl, parseRetryAfterMs, requestIdFrom, SecretRedactor, UpstreamRedirectError } from '../errors.js';
 import { USER_AGENT } from '../version.js';
 import { IDEMPOTENCY_KEY_PATTERN } from './values.js';
 
@@ -418,7 +418,14 @@ export class StripeClient implements UpstreamClient {
         });
       }
 
-      return (await readResponseBody(response, this.maxResponseBytes)) as T;
+      try {
+        return (await readResponseBody(response, this.maxResponseBytes)) as T;
+      } catch (error) {
+        // A timeout or a dropped connection goes on to execute, which makes it an outcome-unknown error for a change.
+        // Any other failure to read the answer to a change leaves its outcome unknown as well: it is not repeated.
+        if (method === 'GET' || isTimeoutError(error) || isTransientNetworkError(error)) throw error;
+        throw new OutcomeUnknownError(`the answer of the Stripe API could not be read (${method})`);
+      }
     });
   }
 
@@ -490,20 +497,16 @@ export class StripeClient implements UpstreamClient {
     return slept + delay > this.retryBudgetMs ? undefined : delay;
   }
 
-  // Our own words with the method only. A change that got no answer may still have been carried out by Stripe.
+  // Our own words with the method only. A change that got no answer may still have been carried out by Stripe: it
+  // becomes an OutcomeUnknownError, which starts with the fixed OUTCOME_UNKNOWN_TEXT.
   private transportError(method: HttpMethod, error: unknown): Error {
-    const uncertain =
-      method === 'GET'
-        ? ''
-        : ' The change may have been carried out: look it up before trying again, and repeat it only with the same idempotencyKey.';
-    if (isTimeoutError(error)) {
-      return new Error(this.redactor.redact(`Stripe API request timed out after ${this.timeoutMs} ms (${method}).${uncertain}`));
-    }
     const code = (error instanceof Error ? (error.cause as { code?: unknown } | undefined)?.code : undefined) ?? undefined;
     const shown = typeof code === 'string' && SHOWN_NETWORK_CODES.has(code) ? ` (${code})` : '';
-    return new Error(this.redactor.redact(`Network error calling the Stripe API (${method})${shown}.${uncertain}`), {
-      cause: error,
-    });
+    const why = isTimeoutError(error)
+      ? `Stripe API request timed out after ${this.timeoutMs} ms (${method})`
+      : `Network error calling the Stripe API (${method})${shown}`;
+    if (method !== 'GET') return new OutcomeUnknownError(this.redactor.redact(why), { cause: error });
+    return new Error(this.redactor.redact(`${why}.`), { cause: error });
   }
 }
 

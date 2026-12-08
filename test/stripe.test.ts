@@ -1,7 +1,7 @@
 // Stripe-specific behaviour through the gateway, against a fake Stripe (test/helpers.ts, fakeStripe): the checks made
 // before a change, the one write each change sends, what is never sent, and what a host logs. No real key or network.
-import { describe, expect, it } from 'vitest';
-import { createStripeGateway, resolveStripeChange, stripeNeverOffered, stripeToolCatalog } from '../src/gateway.js';
+import { describe, expect, it, vi } from 'vitest';
+import { createStripeGateway, OUTCOME_UNKNOWN_TEXT, type GatewayJsonObject, resolveStripeChange, stripeNeverOffered, stripeToolCatalog } from '../src/gateway.js';
 import { fakeStripe, texts, type Stub } from './helpers.js';
 
 /** A made-up key, built at run time so a secret scanner does not take it for one. */
@@ -80,9 +80,97 @@ describe('refunds', () => {
     const { gw, writes } = setup({ 'POST /v1/refunds': { status: 500, body: {} } }, { paymentStatus: 'succeeded' });
     const result = await gw.callTool('create_refund', { paymentIntentId: 'pi_1', idempotencyKey: 'refund-order-1001' });
     expect(result.isError).toBe(true);
-    expect(text(result)).toContain('may have been carried out');
+    expect(text(result).startsWith(OUTCOME_UNKNOWN_TEXT)).toBe(true);
+    expect(result.outcomeUnknown).toBe(true);
+    expect(result.failure).toEqual({ httpStatus: 500, requestId: 'req_TestRequest01' });
     expect(writes()).toHaveLength(1);
     expect(writes()[0]?.headers['Idempotency-Key']).toBe('refund-order-1001');
+  });
+
+  it('answers a refund that timed out with the fixed outcome-unknown result, sent exactly once', async () => {
+    const fake = fakeStripe({}, { paymentStatus: 'succeeded' });
+    const fetchImpl = vi.fn((url: string, init?: RequestInit) => {
+      if ((init?.method ?? 'GET') === 'GET') return fake(url, init);
+      // The refund never gets an answer: the client's timeout ends it.
+      return new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason)));
+    });
+    const records: Array<Record<string, unknown>> = [];
+    const gw = createStripeGateway({
+      apiKey: KEY,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      timeoutMs: 20,
+      maxAttempts: 3,
+      retryBaseDelayMs: 0,
+      policy: { enableWrites: true, audit: record => void records.push({ ...record }) },
+    });
+    const result = await gw.callTool('create_refund', { paymentIntentId: 'pi_1', amount: 1500 });
+    expect(result.isError).toBe(true);
+    expect(result.outcomeUnknown).toBe(true);
+    expect(text(result)).toBe(`${OUTCOME_UNKNOWN_TEXT} (Stripe API request timed out after 20 ms (POST))`);
+    const posts = fetchImpl.mock.calls.filter(([, init]) => init?.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(records.find(record => record.action === 'error')).toMatchObject({ outcomeUnknown: true });
+  });
+
+  it('sends the same derived key for the same refund, and another for a different amount or reference', async () => {
+    const keyOf = async (input: GatewayJsonObject) => {
+      const { gw, writes } = setup({}, { paymentStatus: 'succeeded' });
+      const result = await gw.callTool('create_refund', input);
+      expect(result.isError, text(result)).toBeUndefined();
+      expect(writes()).toHaveLength(1);
+      return writes()[0]!.headers['Idempotency-Key'];
+    };
+    const first = await keyOf({ paymentIntentId: 'pi_1', amount: 1500 });
+    expect(first).toMatch(/^mcp-m1-[0-9a-f]{48}$/);
+    // The same request again (after a timeout, or by mistake): the same key, so Stripe refunds only once.
+    expect(await keyOf({ paymentIntentId: 'pi_1', amount: 1500 })).toBe(first);
+    // How it is worded does not make it another refund.
+    expect(await keyOf({ paymentIntentId: 'pi_1', amount: 1500, reason: 'duplicate', metadata: { note: 'again' } })).toBe(first);
+    // A different refund gets a different key.
+    expect(await keyOf({ paymentIntentId: 'pi_1', amount: 1600 })).not.toBe(first);
+    expect(await keyOf({ paymentIntentId: 'pi_2', amount: 1500 })).not.toBe(first);
+    expect(await keyOf({ paymentIntentId: 'pi_1' })).not.toBe(first);
+    // A deliberately separate refund of the same amount: a different reference.
+    const second = await keyOf({ paymentIntentId: 'pi_1', amount: 1500, reference: 'case-2' });
+    expect(second).not.toBe(first);
+    expect(await keyOf({ paymentIntentId: 'pi_1', amount: 1500, reference: 'case-2' })).toBe(second);
+    // The caller's own key wins.
+    expect(await keyOf({ paymentIntentId: 'pi_1', amount: 1500, idempotencyKey: 'refund-order-1001' })).toBe('refund-order-1001');
+  });
+
+  it('derives the key of every tool that moves money from its input, except the subscription update', async () => {
+    const cases: Array<[string, GatewayJsonObject, { paymentStatus?: string; invoiceStatus?: string }]> = [
+      ['capture_payment_intent', { paymentIntentId: 'pi_1', amount: 100 }, {}],
+      ['cancel_payment_intent', { paymentIntentId: 'pi_1' }, {}],
+      ['pay_invoice', { invoiceId: 'in_1' }, { invoiceStatus: 'open' }],
+      ['close_dispute', { disputeId: 'du_1' }, {}],
+      ['create_credit_note', { invoiceId: 'in_1', amount: 500, refundAmount: 500 }, {}],
+    ];
+    for (const [tool, input, state] of cases) {
+      const keys: string[] = [];
+      for (const extra of [{}, {}, { reference: 'other-1' }] as GatewayJsonObject[]) {
+        const { gw, writes } = setup({}, state);
+        const result = await gw.callTool(tool, { ...input, ...extra });
+        expect(result.isError, `${tool}: ${text(result)}`).toBeUndefined();
+        keys.push(writes()[0]!.headers['Idempotency-Key']!);
+      }
+      expect(keys[0], tool).toMatch(/^mcp-m1-/);
+      expect(keys[1], tool).toBe(keys[0]);
+      expect(keys[2], tool).not.toBe(keys[0]);
+    }
+    // A credit note worded differently is still the same credit note.
+    const a = setup();
+    const b = setup();
+    await a.gw.callTool('create_credit_note', { invoiceId: 'in_1', amount: 500, refundAmount: 500 });
+    await b.gw.callTool('create_credit_note', { invoiceId: 'in_1', amount: 500, refundAmount: 500, memo: 'Sorry', emailType: 'none' });
+    expect(b.writes()[0]?.headers['Idempotency-Key']).toBe(a.writes()[0]?.headers['Idempotency-Key']);
+
+    // A subscription setting can rightly be sent again (turned back and forth): a new key each time.
+    const s1 = setup();
+    const s2 = setup();
+    await s1.gw.callTool('update_subscription', { subscriptionId: 'sub_1', cancelAtPeriodEnd: true });
+    await s2.gw.callTool('update_subscription', { subscriptionId: 'sub_1', cancelAtPeriodEnd: true });
+    expect(s1.writes()[0]?.headers['Idempotency-Key']).not.toBe(s2.writes()[0]?.headers['Idempotency-Key']);
   });
 });
 

@@ -19,6 +19,7 @@ import {
   createRefund,
   deleteDraftInvoice,
   deleteInvoiceItem,
+  moneyWriteOptions,
   payInvoice,
   writeOptions,
 } from '../stripe/money.js';
@@ -41,6 +42,8 @@ import {
   dateSchema,
   idempotencyKeySchema,
   idSchema,
+  moneyIdempotencyKeySchema,
+  referenceSchema,
   isAmountMinor,
   isCurrency,
   isStripeId,
@@ -235,7 +238,10 @@ function recurring(input: unknown): Record<string, unknown> | undefined {
 }
 
 const MONEY_NOTE =
-  'Moves money. Sent once with an Idempotency-Key and never repeated by the server; if the answer is lost, look the payment up before trying again. Who gets the money is fixed by Stripe and cannot be chosen.';
+  'Moves money. Sent once and never repeated by the server; if the outcome is unknown, look it up before trying again. Without an idempotencyKey the key is derived from the input, so the same request sent again within 24 hours is carried out only once; give a different reference for a deliberately separate one. Who gets the money is fixed by Stripe and cannot be chosen.';
+/** For a change that may move money as a side effect, where the same input can rightly be sent again (a setting turned back). */
+const MAY_MOVE_MONEY_NOTE =
+  'May move money. Sent once with an Idempotency-Key and never repeated by the server; if the outcome is unknown, look the subscription up before trying again, and repeat only with the same idempotencyKey. Who gets the money is fixed by Stripe and cannot be chosen.';
 const WRITE_NOTE = 'A change in Stripe; disabled unless writes are enabled on this instance.';
 
 function checkOneOf(...fields: string[]) {
@@ -507,7 +513,8 @@ export const STRIPE_TOOLS: ToolDefinition[] = [
     inputShape: {
       paymentIntentId: idSchema('The payment id (pi_...).'),
       amount: amountSchema.optional().describe('Amount to capture in minor units; default all that is authorized.'),
-      idempotencyKey: idempotencyKeySchema,
+      reference: referenceSchema,
+      idempotencyKey: moneyIdempotencyKeySchema,
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -523,7 +530,8 @@ export const STRIPE_TOOLS: ToolDefinition[] = [
     inputShape: {
       paymentIntentId: idSchema('The payment id (pi_...).'),
       cancellationReason: z.enum(['duplicate', 'fraudulent', 'requested_by_customer', 'abandoned']).optional().describe('Why.'),
-      idempotencyKey: idempotencyKeySchema,
+      reference: referenceSchema,
+      idempotencyKey: moneyIdempotencyKeySchema,
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -572,7 +580,8 @@ export const STRIPE_TOOLS: ToolDefinition[] = [
       amount: amountSchema.optional().describe('Amount to refund in minor units; default all that is left.'),
       reason: z.enum(['duplicate', 'fraudulent', 'requested_by_customer']).optional().describe('Why.'),
       metadata: metadataSchema,
-      idempotencyKey: idempotencyKeySchema,
+      reference: referenceSchema,
+      idempotencyKey: moneyIdempotencyKeySchema,
     },
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -683,7 +692,11 @@ export const STRIPE_TOOLS: ToolDefinition[] = [
     name: 'stripe_close_dispute',
     title: 'Accept dispute (Stripe)',
     description: `Accept a dispute: the payer keeps the money and the dispute is lost. Reads it first and refuses unless Stripe still waits for an answer. Cannot be undone. ${MONEY_NOTE}`,
-    inputShape: { disputeId: idSchema('The dispute id (du_... or dp_...).'), idempotencyKey: idempotencyKeySchema },
+    inputShape: {
+      disputeId: idSchema('The dispute id (du_... or dp_...).'),
+      reference: referenceSchema,
+      idempotencyKey: moneyIdempotencyKeySchema,
+    },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Accepted dispute.',
@@ -964,7 +977,8 @@ export const STRIPE_TOOLS: ToolDefinition[] = [
     inputShape: {
       invoiceId: idSchema('The invoice id (in_...).'),
       paidOutOfBand: z.boolean().optional().describe('Mark it paid outside Stripe (bank transfer, cash) instead of charging.'),
-      idempotencyKey: idempotencyKeySchema,
+      reference: referenceSchema,
+      idempotencyKey: moneyIdempotencyKeySchema,
     },
     annotations: WRITE_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
@@ -1047,7 +1061,7 @@ export const STRIPE_TOOLS: ToolDefinition[] = [
     name: 'stripe_create_credit_note',
     title: 'Create credit note (Stripe)',
     description: `Credit all or part of a finalized invoice, and by default e-mail the credit note to the customer. On an open invoice it lowers what is due; on a paid one the credited amount is refunded to the payer (refundAmount), put on the customer's credit balance (creditAmount) or recorded as paid back outside Stripe (outOfBandAmount). A refund goes to the payment method of the invoice's payment; it cannot be sent anywhere else. ${MONEY_NOTE}`,
-    inputShape: { ...creditNoteShape(), metadata: metadataSchema, idempotencyKey: idempotencyKeySchema },
+    inputShape: { ...creditNoteShape(), metadata: metadataSchema, reference: referenceSchema, idempotencyKey: moneyIdempotencyKeySchema },
     annotations: APPEND_TOOL_ANNOTATIONS,
     returnsUpstreamContent: true,
     summary: 'Created credit note.',
@@ -1061,7 +1075,13 @@ export const STRIPE_TOOLS: ToolDefinition[] = [
       reason: 'word',
     }),
     check: checkCreditNote,
-    handler: async (client, input) => client.post('/v1/credit_notes', creditNoteBody(input), writeOptions(input)),
+    handler: async (client, input) => {
+      const body = creditNoteBody(input);
+      // What makes the credit note what it is: the invoice, lines and amounts. The memo, the e-mail choice and the
+      // metadata do not, so a repeat that only words them differently still carries the same key.
+      const { memo: _memo, email_type: _emailType, metadata: _metadata, ...identity } = body;
+      return client.post('/v1/credit_notes', body, moneyWriteOptions('credit_note', identity, input));
+    },
   }),
   defineTool({
     name: 'stripe_void_credit_note',
@@ -1118,7 +1138,7 @@ export const STRIPE_TOOLS: ToolDefinition[] = [
   defineTool({
     name: 'stripe_update_subscription',
     title: 'Update subscription (Stripe)',
-    description: `Change a subscription: quantities or prices of its items, add or remove an item, end it at the period end or take that back, pause or resume collection, description or metadata. Quantity changes are prorated onto the next invoice (or not at all), but switching to a price with another interval, or from a free to a paid price, makes Stripe invoice at once and charge the saved payment method, so this tool counts as moving money. The payment method cannot be changed. ${MONEY_NOTE} ${WRITE_NOTE}`,
+    description: `Change a subscription: quantities or prices of its items, add or remove an item, end it at the period end or take that back, pause or resume collection, description or metadata. Quantity changes are prorated onto the next invoice (or not at all), but switching to a price with another interval, or from a free to a paid price, makes Stripe invoice at once and charge the saved payment method, so this tool counts as moving money. The payment method cannot be changed. ${MAY_MOVE_MONEY_NOTE} ${WRITE_NOTE}`,
     inputShape: {
       subscriptionId: idSchema('The subscription id (sub_...).'),
       items: z

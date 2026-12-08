@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { accessSync, constants, statSync } from 'node:fs';
 import { appendFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { StripeHttpError, formatUnknownError, redactDeep, redactSecrets, type SecretRedactor } from '../errors.js';
+import { StripeHttpError, formatUnknownError, isOutcomeUnknown, redactDeep, redactSecrets, type SecretRedactor } from '../errors.js';
 import { STDERR_WITHHELD, withheldAuditRecord } from '../fallbacks.js';
 import { leaksSecret } from '../key-admission.js';
 import { ConfigError, readEnvString } from '../config-env.js';
@@ -30,16 +30,23 @@ const MAX_AUDIT_MESSAGE_LENGTH = 200;
  * message, redacted before it is shortened. Nothing the upstream controls
  * (body, message) is logged: it can quote input or part of the key.
  */
-export function auditErrorSummary(error: unknown, redactor?: SecretRedactor): { httpStatus?: number; message: string } {
+export function auditErrorSummary(
+  error: unknown,
+  redactor?: SecretRedactor,
+): { httpStatus?: number; message: string; outcomeUnknown?: true } {
+  // A change that may or may not have been carried out is marked, so the log does not read it as not done.
+  const unknown = isOutcomeUnknown(error) ? { outcomeUnknown: true as const } : {};
   if (error instanceof StripeHttpError) {
     return {
       httpStatus: error.status,
       message: `Stripe API request failed with HTTP ${error.status}`,
+      ...unknown,
     };
   }
   const message = formatUnknownError(error, redactor);
   return {
     message: message.length > MAX_AUDIT_MESSAGE_LENGTH ? `${message.slice(0, MAX_AUDIT_MESSAGE_LENGTH)}…` : message,
+    ...unknown,
   };
 }
 
@@ -124,7 +131,7 @@ export async function writeAuditEvent(
 }
 
 function errorFields(summary: ReturnType<typeof auditErrorSummary>) {
-  return { httpStatus: summary.httpStatus, error: summary.message };
+  return { httpStatus: summary.httpStatus, error: summary.message, outcomeUnknown: summary.outcomeUnknown };
 }
 
 /** Fields whose value is one word from a fixed list in the tool's schema: logged in clear. */

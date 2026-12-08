@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { UpstreamClient, WriteOptions } from './client.js';
 import { defined, path } from './resources.js';
 
@@ -5,7 +6,9 @@ import { defined, path } from './resources.js';
  * Changes that move money, and deletions. Each reads the object first and
  * refuses, without sending anything, when the change does not fit what Stripe
  * holds right now. Then it sends exactly one request, with an
- * Idempotency-Key, and never repeats it.
+ * Idempotency-Key, and never repeats it. Without a key from the caller, the
+ * key of a change that moves money is derived from the input (see
+ * moneyWriteOptions), so the same request sent twice is carried out once.
  *
  * Who gets the money is never chosen here: a refund goes back to the payment
  * method of the original payment (Stripe's rule when no other destination is
@@ -68,6 +71,7 @@ export interface RefundInput {
   amount?: number;
   reason?: 'duplicate' | 'fraudulent' | 'requested_by_customer';
   metadata?: Record<string, string>;
+  reference?: string;
   idempotencyKey?: string;
 }
 
@@ -110,13 +114,18 @@ export async function createRefund(client: UpstreamClient, input: RefundInput): 
     reason: input.reason,
     metadata: input.metadata,
   });
-  const refund = await client.post('/v1/refunds', body, writeOptions(input));
+  const identity =
+    input.paymentIntentId !== undefined
+      ? { paymentIntent: input.paymentIntentId, amount: input.amount ?? 'all' }
+      : { charge: input.chargeId, amount: input.amount ?? 'all' };
+  const refund = await client.post('/v1/refunds', body, moneyWriteOptions('refund', identity, input));
   return { refund, refundedTo: 'the payment method of the original payment', refundableBefore: refundable, currency: charge.currency };
 }
 
 export interface CaptureInput {
   paymentIntentId: string;
   amount?: number;
+  reference?: string;
   idempotencyKey?: string;
 }
 
@@ -135,7 +144,11 @@ export async function capturePaymentIntent(client: UpstreamClient, input: Captur
   if (input.amount !== undefined && input.amount > capturable) {
     throw new RefusedError(`the amount is more than is authorized (${capturable} in minor units, ${String(intent.currency)}).`);
   }
-  return client.post(`${piPath}/capture`, defined({ amount_to_capture: input.amount }), writeOptions(input));
+  return client.post(
+    `${piPath}/capture`,
+    defined({ amount_to_capture: input.amount }),
+    moneyWriteOptions('capture', { paymentIntent: input.paymentIntentId, amount: input.amount ?? 'all' }, input),
+  );
 }
 
 const CANCELLABLE = new Set(['requires_payment_method', 'requires_capture', 'requires_confirmation', 'requires_action', 'processing']);
@@ -143,6 +156,7 @@ const CANCELLABLE = new Set(['requires_payment_method', 'requires_capture', 'req
 export interface CancelPaymentInput {
   paymentIntentId: string;
   cancellationReason?: 'duplicate' | 'fraudulent' | 'requested_by_customer' | 'abandoned';
+  reference?: string;
   idempotencyKey?: string;
 }
 
@@ -153,12 +167,17 @@ export async function cancelPaymentIntent(client: UpstreamClient, input: CancelP
   if (!CANCELLABLE.has(String(intent?.status))) {
     throw new RefusedError('only a payment that has not succeeded or been cancelled can be cancelled; refund a succeeded one instead.');
   }
-  return client.post(`${piPath}/cancel`, defined({ cancellation_reason: input.cancellationReason }), writeOptions(input));
+  return client.post(
+    `${piPath}/cancel`,
+    defined({ cancellation_reason: input.cancellationReason }),
+    moneyWriteOptions('cancel_payment', { paymentIntent: input.paymentIntentId }, input),
+  );
 }
 
 export interface PayInvoiceInput {
   invoiceId: string;
   paidOutOfBand?: boolean;
+  reference?: string;
   idempotencyKey?: string;
 }
 
@@ -172,11 +191,16 @@ export async function payInvoice(client: UpstreamClient, input: PayInvoiceInput)
   const invoicePath = path('/v1/invoices/{invoiceId}', ['invoiceId', input.invoiceId]);
   const invoice = await client.get<StatusObject>(invoicePath);
   if (invoice?.status !== 'open') throw new RefusedError('only an open (finalized, unpaid) invoice can be paid.');
-  return client.post(`${invoicePath}/pay`, defined({ paid_out_of_band: input.paidOutOfBand }), writeOptions(input));
+  return client.post(
+    `${invoicePath}/pay`,
+    defined({ paid_out_of_band: input.paidOutOfBand }),
+    moneyWriteOptions('pay_invoice', { invoice: input.invoiceId, paidOutOfBand: input.paidOutOfBand === true }, input),
+  );
 }
 
 export interface CloseDisputeInput {
   disputeId: string;
+  reference?: string;
   idempotencyKey?: string;
 }
 
@@ -187,7 +211,7 @@ export async function closeDispute(client: UpstreamClient, input: CloseDisputeIn
   if (dispute?.status !== 'needs_response' && dispute?.status !== 'warning_needs_response') {
     throw new RefusedError('the dispute no longer waits for an answer, so it cannot be accepted.');
   }
-  return client.post(`${disputePath}/close`, {}, writeOptions(input));
+  return client.post(`${disputePath}/close`, {}, moneyWriteOptions('close_dispute', { dispute: input.disputeId }, input));
 }
 
 /**
@@ -222,4 +246,41 @@ export async function deleteInvoiceItem(client: UpstreamClient, input: { invoice
 
 export function writeOptions(input: { idempotencyKey?: string }): WriteOptions {
   return input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey };
+}
+
+/**
+ * The Idempotency-Key of a change that moves money. The caller's key when given; otherwise one derived from the
+ * operation and the input that makes it what it is (`identity`), and the caller's reference. The same request sent
+ * again, after a timeout or by mistake, then carries the same key, and Stripe carries it out only once (for 24 hours,
+ * as long as Stripe keeps a key; after that the read before each change still refuses what no longer fits). A
+ * deliberately separate change with the same input needs a different reference (or key). Stripe keeps keys per
+ * account, so the same key on two accounts never meets.
+ */
+export function moneyWriteOptions(
+  operation: string,
+  identity: Record<string, unknown>,
+  input: { idempotencyKey?: string; reference?: string },
+): WriteOptions {
+  if (input.idempotencyKey !== undefined) return { idempotencyKey: input.idempotencyKey };
+  return { idempotencyKey: derivedIdempotencyKey(operation, identity, input.reference) };
+}
+
+/** `mcp-m1-` and 48 hex digits of a SHA-256 over the operation, the identity (keys sorted) and the reference. */
+export function derivedIdempotencyKey(operation: string, identity: Record<string, unknown>, reference?: string): string {
+  const canonical = JSON.stringify(['m1', operation, canonicalJson(identity), reference ?? null]);
+  return `mcp-m1-${createHash('sha256').update(canonical).digest('hex').slice(0, 48)}`;
+}
+
+/** A copy with object keys sorted at every depth and undefined values left out, so equal input gives equal text. */
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.keys(value as Record<string, unknown>)
+        .filter(key => (value as Record<string, unknown>)[key] !== undefined)
+        .sort()
+        .map(key => [key, canonicalJson((value as Record<string, unknown>)[key])]),
+    );
+  }
+  return value ?? null;
 }

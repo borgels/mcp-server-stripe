@@ -20,4 +20,4 @@ An error carries the HTTP status, Stripe's error type and code only from the fix
 
 ## Releasing
 
-See "Releasing" in the README: bump the version, update the changelog, merge, push a `vX.Y.Z` tag. The npm name belongs to another project, so nothing is published to npm.
+See "Releasing" in [development.md](development.md): bump the version, update the changelog, merge, push a `vX.Y.Z` tag. The npm name belongs to another project, so nothing is published to npm.

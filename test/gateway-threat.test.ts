@@ -1,4 +1,4 @@
-// The rest of the threat model (README, "Threat model"), through callTool: a key that is a number and pieces of it in
+// The rest of the threat model (docs/security.md, "Threat model"), through callTool: a key that is a number and pieces of it in
 // numbers, an error while reading a successful body, failures reported inside a successful body, and a result too
 // deep to serialise naively. Every result must still be valid JSON.
 import { describe, expect, it, vi } from 'vitest';

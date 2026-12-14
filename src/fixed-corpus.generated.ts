@@ -547,6 +547,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Stripe did not accept the request as written (a missing or wrong value). Check the values and try again.",
   "Stripe found no such object for this account. Check the id.",
   "Stripe gave a row that cannot be counted (no amount, currency or date), so nothing was summed.",
+  "Stripe gave an answer about the account that is not an account, so nothing was summed. Try again in a moment.",
   "Stripe gave an answer that is not a list, so nothing was summed. Try again in a moment.",
   "Stripe gave no charge for this payment, so the refundable amount is unknown.",
   "Stripe is limiting the number of requests. Wait a moment and try again.",

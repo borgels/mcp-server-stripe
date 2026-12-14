@@ -14,6 +14,7 @@ import {
   toCents,
   SUMMARY_PAGES,
   NOT_A_LIST,
+  NOT_AN_ACCOUNT,
   UNREADABLE_ROW,
 } from '../src/stripe/summaries.js';
 import { connect, texts } from './helpers.js';
@@ -400,6 +401,33 @@ describe('through the gateway', () => {
     expect(() => overdueByCustomer([invoice('in_1', 'cus_A', 100, '2026-12-01', { currency: null })], overdueOptions)).toThrow(UNREADABLE_ROW);
     const odd = overdueByCustomer([invoice('in_1', 'someone@example.test', 100, '2026-12-01')], overdueOptions);
     expect(odd.customers[0]).toMatchObject({ customerId: null, overdueRemainder: 1 });
+  });
+
+  it('refuses a sale or an overdue invoice whose amount or due date cannot be read', () => {
+    const sales = { today: '2026-12-14', fromDate: '2026-12-08', toDate: '2026-12-14', timeZone: TZ, defaultCurrency: 'dkk', complete: true };
+    const when = '2026-12-14T08:00:00Z';
+    expect(() => salesByDay([charge('ch_1', 100, when, { amount: undefined, amount_captured: undefined })], sales)).toThrow(UNREADABLE_ROW);
+    expect(() => salesByDay([charge('ch_1', 100, when, { amount_captured: 'x' })], sales)).toThrow(UNREADABLE_ROW);
+    expect(() => salesByDay([charge('ch_1', 100, when, { amount_captured: -1 })], sales)).toThrow(UNREADABLE_ROW);
+    // Without amount_captured at all, the charge's amount is what was sold.
+    expect(salesByDay([charge('ch_1', 100, when, { amount_captured: undefined })], sales).totals).toEqual({ amount: 1, count: 1 });
+    // A charge that is not a sale is still left out, whatever its amount.
+    expect(salesByDay([charge('ch_1', 100, when, { status: 'failed', amount_captured: 'x' })], sales).totals).toEqual({ amount: 0, count: 0 });
+    const overdueOptions = { today: '2026-12-14', timeZone: TZ, baseCurrency: 'dkk', complete: true, limit: 10 };
+    expect(() => overdueByCustomer([invoice('in_1', 'cus_A', 100, '2026-12-01', { due_date: 'invalid' })], overdueOptions)).toThrow(UNREADABLE_ROW);
+    expect(() => overdueByCustomer([invoice('in_1', 'cus_A', 100, '2026-12-01', { due_date: undefined })], overdueOptions)).toThrow(UNREADABLE_ROW);
+    // No due date at all is not overdue.
+    expect(overdueByCustomer([invoice('in_1', 'cus_A', 100, '2026-12-01', { due_date: null })], overdueOptions).totals.invoiceCount).toBe(0);
+  });
+
+  it('gives an error, not unknown settings, when the account answer is not an account', async () => {
+    for (const body of ['text', null, { object: 'something_else' }]) {
+      const fetchImpl = fakeApi({ 'GET /v1/account': () => ({ body }), 'GET /v1/charges': () => ({ body: { object: 'list', has_more: false, data: [] } }) });
+      const result = await gatewayFor(fetchImpl).callTool('sales_by_day', {});
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(JSON.stringify(result.content)).toContain(NOT_AN_ACCOUNT);
+    }
   });
 
   it('gives an error when a row of the list is not an object with an id', async () => {

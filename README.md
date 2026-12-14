@@ -62,10 +62,10 @@ Every tool, which ones move money, and what the server never does are in [docs/t
 
 ## Quick start
 
-Requires Node.js 22 or later and a Stripe key: a restricted key with only the permissions the tools need ([the list](docs/configuration.md#access)), and a sandbox key to try it. The package is not on npm (the name `mcp-server-stripe` on npm belongs to another project); install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-stripe/releases) (replace `0.2.0` with the version you want):
+Requires Node.js 22 or later and a Stripe key: a restricted key with only the permissions the tools need ([the list](docs/configuration.md#access)), and a sandbox key to try it. The package is not on npm (the name `mcp-server-stripe` on npm belongs to another project); install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-stripe/releases) (replace `0.2.1` with the version you want):
 
 ```bash
-npm install -g https://github.com/borgels/mcp-server-stripe/releases/download/v0.2.0/mcp-server-stripe-0.2.0.tgz
+npm install -g https://github.com/borgels/mcp-server-stripe/releases/download/v0.2.1/mcp-server-stripe-0.2.1.tgz
 ```
 
 This puts the `mcp-server-stripe` command (the stdio server) on your PATH. Or build from source:

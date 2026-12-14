@@ -14,6 +14,7 @@ import {
   toCents,
   SUMMARY_PAGES,
   NOT_A_LIST,
+  UNREADABLE_ROW,
 } from '../src/stripe/summaries.js';
 import { connect, texts } from './helpers.js';
 
@@ -390,6 +391,15 @@ describe('through the gateway', () => {
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toBeUndefined();
     expect(JSON.stringify(result.content)).toContain(NOT_A_LIST);
+  });
+
+  it('refuses a row it cannot count, and passes on only a Stripe customer id', () => {
+    const sales = { today: '2026-12-14', fromDate: '2026-12-08', toDate: '2026-12-14', timeZone: TZ, defaultCurrency: 'dkk', complete: true };
+    expect(() => salesByDay([charge('ch_1', 100, '2026-12-14T08:00:00Z', { currency: undefined })], sales)).toThrow(UNREADABLE_ROW);
+    const overdueOptions = { today: '2026-12-14', timeZone: TZ, baseCurrency: 'dkk', complete: true, limit: 10 };
+    expect(() => overdueByCustomer([invoice('in_1', 'cus_A', 100, '2026-12-01', { currency: null })], overdueOptions)).toThrow(UNREADABLE_ROW);
+    const odd = overdueByCustomer([invoice('in_1', 'someone@example.test', 100, '2026-12-01')], overdueOptions);
+    expect(odd.customers[0]).toMatchObject({ customerId: null, overdueRemainder: 1 });
   });
 
   it('gives an error when a row of the list is not an object with an id', async () => {

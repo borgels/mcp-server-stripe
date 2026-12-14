@@ -158,6 +158,12 @@ export async function readAccount(client: UpstreamClient): Promise<AccountSettin
 /** When Stripe's answer to a list request is not a list: nothing is summed. */
 export const NOT_A_LIST = 'Stripe gave an answer that is not a list, so nothing was summed. Try again in a moment.';
 
+/** When a row Stripe gave lacks what is needed to count it: nothing is summed. */
+export const UNREADABLE_ROW = 'Stripe gave a row that cannot be counted (no amount, currency or date), so nothing was summed.';
+
+/** Stripe's customer id. */
+const CUSTOMER_ID = /^cus_[A-Za-z0-9]{1,64}$/;
+
 /** Every object of a list, page by page, up to SUMMARY_PAGES pages; complete is false when more were left. */
 export async function readPages(client: UpstreamClient, listPath: string, query: Query): Promise<{ items: unknown[]; complete: boolean }> {
   const items: unknown[] = [];
@@ -239,7 +245,9 @@ export function salesByDay(
     const minor = soldAmount(charge);
     const currency = currencyOf(charge.currency);
     const created = wholeNumber(charge.created);
-    if (minor === undefined || currency === undefined || created === undefined) continue;
+    if (minor === undefined) continue;
+    // A sale without a currency or a time cannot be counted honestly: an error, never a sale left out.
+    if (currency === undefined || created === undefined) throw new Error(UNREADABLE_ROW);
     const date = localDate(created, options.timeZone);
     if (date < options.fromDate || date > options.toDate) continue;
     sales.push({ currency, minor, date });
@@ -364,7 +372,9 @@ export function overdueByCustomer(
     const remaining = wholeNumber(invoice.amount_remaining);
     const due = wholeNumber(invoice.due_date);
     const currency = currencyOf(invoice.currency);
-    if (remaining === undefined || remaining <= 0 || due === undefined || currency === undefined) continue;
+    // An open invoice without an amount left or a currency cannot be counted honestly: an error, never left out.
+    if (remaining === undefined || currency === undefined) throw new Error(UNREADABLE_ROW);
+    if (remaining <= 0 || due === undefined) continue;
     const dueDate = localDate(due, options.timeZone);
     if (dueDate >= options.today) continue;
     overdue.push({ invoice, currency, remaining, dueDate });
@@ -383,7 +393,8 @@ export function overdueByCustomer(
     }
     const cents = toCents(remaining, currency);
     const rawCustomer = typeof invoice.customer === 'string' ? invoice.customer : asObject(invoice.customer).id;
-    const customerId = typeof rawCustomer === 'string' && rawCustomer.trim() ? rawCustomer.trim() : null;
+    // Only a Stripe customer id leaves here; anything else in the field is not passed on.
+    const customerId = typeof rawCustomer === 'string' && CUSTOMER_ID.test(rawCustomer) ? rawCustomer : null;
     const key = customerId ?? '';
     const created = wholeNumber(invoice.created) ?? 0;
     const name = typeof invoice.customer_name === 'string' && invoice.customer_name.trim() ? invoice.customer_name.trim() : null;

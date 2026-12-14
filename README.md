@@ -22,6 +22,16 @@ Uses `stripe_get_balance` and `stripe_list_payouts`.
 
 Uses `stripe_list_invoices`.
 
+**"What have we sold this week?"**
+> 142 payments for 61,870.00 DKK in the last 7 days; Friday was the best day with 14,200.00. 3 payments in EUR are not included.
+
+Uses `stripe_sales_by_day`.
+
+**"Who owes us money?"**
+> 9 customers owe 41,350.00 DKK on overdue invoices. Harbour Foods owes the most, 12,400.00, the oldest due 47 days ago.
+
+Uses `stripe_overdue_by_customer`.
+
 **"Invoice Bluebell Cafés for 3 workshops at 4,500 kr. each and e-mail it."**
 > Invoice for Bluebell Cafés: 3 × workshop at 4,500.00, 13,500.00 DKK, finalized and e-mailed. Due in 30 days.
 
@@ -52,10 +62,10 @@ Every tool, which ones move money, and what the server never does are in [docs/t
 
 ## Quick start
 
-Requires Node.js 22 or later and a Stripe key: a restricted key with only the permissions the tools need ([the list](docs/configuration.md#access)), and a sandbox key to try it. The package is not on npm (the name `mcp-server-stripe` on npm belongs to another project); install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-stripe/releases) (replace `0.1.1` with the version you want):
+Requires Node.js 22 or later and a Stripe key: a restricted key with only the permissions the tools need ([the list](docs/configuration.md#access)), and a sandbox key to try it. The package is not on npm (the name `mcp-server-stripe` on npm belongs to another project); install it from the tarball attached to a [GitHub release](https://github.com/borgels/mcp-server-stripe/releases) (replace `0.2.0` with the version you want):
 
 ```bash
-npm install -g https://github.com/borgels/mcp-server-stripe/releases/download/v0.1.1/mcp-server-stripe-0.1.1.tgz
+npm install -g https://github.com/borgels/mcp-server-stripe/releases/download/v0.2.0/mcp-server-stripe-0.2.0.tgz
 ```
 
 This puts the `mcp-server-stripe` command (the stdio server) on your PATH. Or build from source:

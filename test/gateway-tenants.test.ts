@@ -175,6 +175,8 @@ describe('per-instance redaction', () => {
 const SAMPLE_INPUTS: Record<string, { input: Record<string, unknown>; paymentStatus?: string; invoiceStatus?: string }> = {
   check_connection: { input: {} },
   get_balance: { input: {} },
+  sales_by_day: { input: { days: 7 } },
+  overdue_by_customer: { input: { limit: 5 } },
   list_balance_transactions: { input: { payoutId: 'po_1', createdFrom: '2026-11-01', createdTo: '2026-11-30' } },
   get_balance_transaction: { input: { balanceTransactionId: 'txn_1' } },
   list_payouts: { input: { status: 'paid', arrivalFrom: '2026-11-01' } },

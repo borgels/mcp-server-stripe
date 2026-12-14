@@ -19,6 +19,7 @@ The server authenticates with one secret, sent as `Authorization: Bearer` to `ap
 | Products, Prices | Write | products, prices |
 | Payment Links | Write | payment links |
 | Disputes | Write | disputes |
+| The account's own details (`GET /v1/account`) | Read, optional | the default currency and time zone of `sales_by_day` and `overdue_by_customer`; without it Europe/Copenhagen is used |
 | Transfers, Connect, Payouts write, Treasury, Issuing, Webhook endpoints, everything else | None | not used |
 
 A secret key also works but gives the key far more than the tools use. A sandbox key works the same way and is what to try the server with: `check_connection` says whether the key is live or a sandbox key.

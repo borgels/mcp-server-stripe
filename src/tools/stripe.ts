@@ -10,7 +10,7 @@ import {
 import { assertAuditLogWritable, auditTarget, newRequestId, writeAuditEvent } from '../stripe/audit.js';
 import { readOnlyClient, type UpstreamClient } from '../stripe/client.js';
 import type { ActAs } from '../act-as.js';
-import { formatUnknownError, nestedFailureText, type SecretRedactor } from '../errors.js';
+import { formatUnknownError, nestedFailureText, redactDeep, type SecretRedactor } from '../errors.js';
 import {
   cancelPaymentIntent,
   capturePaymentIntent,
@@ -1811,7 +1811,9 @@ export function registerTools(server: McpServer, client: RedactingClient): void 
       },
       async (input: Record<string, unknown>) => {
         try {
-          return mcpToolResult(tool, await runInCallScope({ redactor: client.redactor }, () => executeTool(tool, client, input)));
+          const data = await runInCallScope({ redactor: client.redactor }, () => executeTool(tool, client, input));
+          // A fixed-form answer is redacted before it is checked and sent, so text and structuredContent are one copy.
+          return mcpToolResult(tool, tool.outputSchema ? redactDeep(data, client.redactor) : data);
         } catch (error) {
           return {
             isError: true,

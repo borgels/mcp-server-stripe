@@ -546,6 +546,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "Stripe could not reach a service it depends on. Try again later.",
   "Stripe did not accept the request as written (a missing or wrong value). Check the values and try again.",
   "Stripe found no such object for this account. Check the id.",
+  "Stripe gave an answer that is not a list, so nothing was summed. Try again in a moment.",
   "Stripe gave no charge for this payment, so the refundable amount is unknown.",
   "Stripe is limiting the number of requests. Wait a moment and try again.",
   "Stripe rejected the key (invalid, revoked or expired). The key must be renewed.",

@@ -13,6 +13,7 @@ import {
   localDate,
   toCents,
   SUMMARY_PAGES,
+  NOT_A_LIST,
 } from '../src/stripe/summaries.js';
 import { connect, texts } from './helpers.js';
 
@@ -372,6 +373,27 @@ describe('through the gateway', () => {
     } finally {
       tool.handler = handler;
     }
+  });
+
+  it('gives an error, not a complete empty answer, when Stripe does not answer with a list', async () => {
+    const fetchImpl = fakeApi({ 'GET /v1/account': account, 'GET /v1/charges': () => ({ body: { object: 'unexpected' } }) });
+    const result = await gatewayFor(fetchImpl).callTool('sales_by_day', {});
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
+    expect(JSON.stringify(result.content)).toContain(NOT_A_LIST);
+  });
+
+  it('redacts the key in a fixed-form answer on the MCP path, in the text and the structured content alike', async () => {
+    const { mcpClient } = await connect({
+      'GET https://api.stripe.com/v1/account': account(),
+      'GET https://api.stripe.com/v1/invoices': {
+        body: { object: 'list', has_more: false, data: [invoice('in_1', 'cus_A', 100000, '2026-11-01', { customer_name: 'Harbour test-api-key Foods' })] },
+      },
+    });
+    const result = await mcpClient.callTool({ name: 'stripe_overdue_by_customer', arguments: {} });
+    expect(result.isError).toBeFalsy();
+    expect(JSON.stringify(result)).not.toContain('test-api-key');
+    expect(JSON.parse(texts(result)[0]!)).toEqual(result.structuredContent);
   });
 
   it('returns structured content on the MCP path too', async () => {

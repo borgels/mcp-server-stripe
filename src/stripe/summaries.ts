@@ -147,13 +147,18 @@ export async function readAccount(client: UpstreamClient): Promise<AccountSettin
   }
 }
 
+/** When Stripe's answer to a list request is not a list: nothing is summed. */
+export const NOT_A_LIST = 'Stripe gave an answer that is not a list, so nothing was summed. Try again in a moment.';
+
 /** Every object of a list, page by page, up to SUMMARY_PAGES pages; complete is false when more were left. */
 export async function readPages(client: UpstreamClient, listPath: string, query: Query): Promise<{ items: unknown[]; complete: boolean }> {
   const items: unknown[] = [];
   let startingAfter: string | undefined;
   for (let page = 0; page < SUMMARY_PAGES; page += 1) {
     const list = asObject(await client.get(listPath, { ...query, limit: SUMMARY_PAGE_SIZE, starting_after: startingAfter }));
-    const data = Array.isArray(list.data) ? list.data : [];
+    // An answer that is not a Stripe list is an error, never an empty (and complete) result.
+    if (!Array.isArray(list.data) || typeof list.has_more !== 'boolean') throw new Error(NOT_A_LIST);
+    const data: unknown[] = list.data;
     items.push(...data);
     const last = asObject(data.at(-1)).id;
     if (list.has_more !== true) return { items, complete: true };

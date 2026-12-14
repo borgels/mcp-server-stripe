@@ -58,6 +58,15 @@ describe('dates in the time zone', () => {
     expect(localDate(at('2026-12-13T23:30:00Z'), TZ)).toBe('2026-12-14');
     expect(localDate(at('2026-12-13T23:30:00Z'), 'America/New_York')).toBe('2026-12-13');
   });
+
+  it('starts the day at the first local moment where summer time skips midnight, and at the far offsets', () => {
+    // Santiago moves from 00:00 to 01:00 on 6 September 2026: the day starts at 01:00 local (04:00Z).
+    const santiago = startOfLocalDay('2026-09-06', 'America/Santiago');
+    expect(new Date(santiago * 1000).toISOString()).toBe('2026-09-06T04:00:00.000Z');
+    expect(localDate(santiago - 1, 'America/Santiago')).toBe('2026-09-05');
+    expect(new Date(startOfLocalDay('2026-12-14', 'Pacific/Kiritimati') * 1000).toISOString()).toBe('2026-12-13T10:00:00.000Z');
+    expect(new Date(startOfLocalDay('2026-12-14', 'Pacific/Pago_Pago') * 1000).toISOString()).toBe('2026-12-14T11:00:00.000Z');
+  });
 });
 
 describe('amounts', () => {
@@ -381,6 +390,13 @@ describe('through the gateway', () => {
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toBeUndefined();
     expect(JSON.stringify(result.content)).toContain(NOT_A_LIST);
+  });
+
+  it('gives an error when a row of the list is not an object with an id', async () => {
+    const fetchImpl = fakeApi({ 'GET /v1/account': account, 'GET /v1/charges': () => ({ body: { object: 'list', has_more: false, data: [null] } }) });
+    const result = await gatewayFor(fetchImpl).callTool('sales_by_day', {});
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
   });
 
   it('redacts the key in a fixed-form answer on the MCP path, in the text and the structured content alike', async () => {

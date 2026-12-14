@@ -89,13 +89,21 @@ export function localDate(epochSeconds: number, timeZone: string): string {
   return wallClock(epochSeconds, timeZone).date;
 }
 
-/** Seconds since 1970 at local midnight starting a date in a time zone (summer time included). */
+/**
+ * Seconds since 1970 at the first moment of a date in a time zone: local midnight, or the first moment after it where
+ * summer time skips midnight (as in some zones). Found by bisection over the 28 hours around UTC midnight of the date,
+ * which covers every offset.
+ */
 export function startOfLocalDay(date: string, timeZone: string): number {
-  const guess = Date.parse(`${date}T00:00:00Z`) / 1000;
-  const offset = (t: number) => wallClock(t, timeZone).utcMs / 1000 - t;
-  let t = guess - offset(guess);
-  t = guess - offset(t);
-  return t;
+  const utcMidnight = Date.parse(`${date}T00:00:00Z`) / 1000;
+  let before = utcMidnight - 15 * 3600; // still the day before everywhere
+  let after = utcMidnight + 15 * 3600; // already the date (or later) everywhere
+  while (after - before > 1) {
+    const mid = Math.floor((before + after) / 2);
+    if (localDate(mid, timeZone) < date) before = mid;
+    else after = mid;
+  }
+  return after;
 }
 
 /** A date moved a number of days on the calendar. */
@@ -159,6 +167,8 @@ export async function readPages(client: UpstreamClient, listPath: string, query:
     // An answer that is not a Stripe list is an error, never an empty (and complete) result.
     if (!Array.isArray(list.data) || typeof list.has_more !== 'boolean') throw new Error(NOT_A_LIST);
     const data: unknown[] = list.data;
+    // Every row must be an object with an id: a broken row is an error, never a sale or invoice silently skipped.
+    if (data.some(row => typeof asObject(row).id !== 'string')) throw new Error(NOT_A_LIST);
     items.push(...data);
     const last = asObject(data.at(-1)).id;
     if (list.has_more !== true) return { items, complete: true };

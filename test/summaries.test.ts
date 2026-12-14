@@ -3,7 +3,8 @@
 // answer has the declared form. Against a made-up Stripe; no real key or network. All names are made up.
 import { Ajv } from 'ajv';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createStripeGateway, stripeGatewayTools, stripeToolCatalog } from '../src/gateway.js';
+import { createStripeGateway, GATEWAY_OUTPUT_NOT_IN_FORM, stripeGatewayTools, stripeToolCatalog } from '../src/gateway.js';
+import { findTool } from '../src/tools/stripe.js';
 import {
   overdueByCustomer,
   salesByDay,
@@ -213,7 +214,10 @@ describe('overdueByCustomer', () => {
       [invoice('in_1', 'cus_A', 100, '2026-12-01', { currency: 'eur' }), invoice('in_2', 'cus_A', 100, '2026-12-01', { currency: 'eur' }), invoice('in_3', 'cus_B', 100, '2026-12-01')],
       { ...options, baseCurrency: null },
     );
-    expect(unknown).toMatchObject({ currency: 'EUR', notInBaseCurrency: 1, totals: { overdueRemainder: 2, invoiceCount: 2, customerCount: 1 } });
+    // No base currency known: nothing is guessed, every overdue invoice is left out of the sums.
+    expect(unknown).toMatchObject({ currency: null, notInBaseCurrency: 3, totals: { overdueRemainder: 0, invoiceCount: 0, customerCount: 0 }, customers: [] });
+    expect(unknown.byAge.every(b => b.invoiceCount === 0 && b.overdueRemainder === 0)).toBe(true);
+    expect(outputOf('overdue_by_customer')(unknown)).toBe(true);
     expect(overdueByCustomer([], { ...options, baseCurrency: null }).currency).toBeNull();
   });
 });
@@ -338,6 +342,21 @@ describe('through the gateway', () => {
     const result = await gatewayFor(fetchImpl).callTool('overdue_by_customer', {});
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toBeUndefined();
+  });
+
+  it('gives no structured content that does not fit the output form', async () => {
+    const tool = findTool('stripe_sales_by_day')!;
+    const handler = tool.handler;
+    tool.handler = async () => ({ currency: 'DKK', extra: 'not in the form' });
+    try {
+      const result = await gatewayFor(fakeApi({})).callTool('sales_by_day', {});
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(JSON.stringify(result.content)).toContain(GATEWAY_OUTPUT_NOT_IN_FORM);
+      expect(JSON.stringify(result.content)).not.toContain('not in the form');
+    } finally {
+      tool.handler = handler;
+    }
   });
 
   it('returns structured content on the MCP path too', async () => {

@@ -334,7 +334,8 @@ interface Group {
 /**
  * Groups open invoices with something left to pay (amount_remaining > 0) and a due date before today (in the time
  * zone) per customer. Invoices in a currency other than the base currency are counted in notInBaseCurrency and left
- * out of every sum and count; with no base currency known, the base currency is the one most overdue invoices are in.
+ * out of every sum and count; with no base currency known (the key may not read the account), every overdue invoice
+ * is counted there and the currency is null.
  * The name is customer_name on the customer's newest overdue invoice.
  */
 export function overdueByCustomer(
@@ -354,12 +355,8 @@ export function overdueByCustomer(
     overdue.push({ invoice, currency, remaining, dueDate });
   }
 
-  let base = options.baseCurrency;
-  if (base === null && overdue.length > 0) {
-    const counts = new Map<string, number>();
-    for (const entry of overdue) counts.set(entry.currency, (counts.get(entry.currency) ?? 0) + 1);
-    base = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]![0];
-  }
+  // With no base currency known, no invoice is known to be in it: all are counted in notInBaseCurrency, none guessed.
+  const base = options.baseCurrency;
 
   const groups = new Map<string, Group>();
   const ages = OVERDUE_AGE_BRACKETS.map(() => ({ cents: 0, count: 0 }));

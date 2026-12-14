@@ -303,7 +303,7 @@ const salesByDayOutput = {
 
 const overdueByCustomerOutput = {
   currency: outputCurrency.describe(
-    "ISO 4217 code (upper case) of every sum: the account's default currency; when the key may not read the account, the currency most overdue invoices are in.",
+    "ISO 4217 code (upper case) of every sum: the account's default currency; null when the key may not read the account (every overdue invoice is then counted in notInBaseCurrency).",
   ),
   asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("Today in the account's time zone: the day daysOverdue counts to."),
   complete: z.boolean().describe('False when there were more overdue invoices than one call reads: the sums then cover only those read.'),

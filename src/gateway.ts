@@ -466,6 +466,8 @@ function buildGateway(options: StripeGatewayOptions, apiKey: string) {
       }
 
       const data = await executeTool(tool, client, parsed.data as Record<string, unknown>, context ?? undefined);
+      // A tool with a fixed answer form gives its data only in that form: a host checks structuredContent against it.
+      if (tool.outputSchema && !tool.outputSchema.safeParse(data).success) return errorResult(GATEWAY_OUTPUT_NOT_IN_FORM);
       const text = tool.returnsUpstreamContent ? `${tool.summary} ${UNTRUSTED_CONTENT_NOTE}` : tool.summary;
       return jsonResult(text, data);
     } catch (error) {
@@ -475,6 +477,10 @@ function buildGateway(options: StripeGatewayOptions, apiKey: string) {
     }
   }
 }
+
+/** The answer of a tool with a fixed form did not fit it; the data is not given (nothing was changed: these only read). */
+export const GATEWAY_OUTPUT_NOT_IN_FORM =
+  "The call succeeded, but the answer did not match the tool's declared output form, so it is not given. Do not repeat the call.";
 
 /** A call not made as the person: our fixed text and the refusal, nothing else. */
 function actAsRefused(refusal: ActAsRefusal): GatewayToolResult {

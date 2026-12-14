@@ -1,7 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
+- Two summing reads with a fixed answer form (`outputSchema`, and the answer as `structuredContent` and as JSON in
+  the text), both read-only:
+  - `stripe_sales_by_day`: what was sold per day, in the account's time zone (Europe/Copenhagen when the account does
+    not give one), for `fromDate`-`toDate` (at most 31 days) or the last `days` (default 7). A sale is a succeeded,
+    captured charge at the amount captured, refunds and fees not taken off. Sums in the currency most sales are in,
+    in its main unit (zero- and three-decimal currencies converted), every day of the span included; sales in other
+    currencies are counted in `notInCurrency`.
+  - `stripe_overdue_by_customer`: who owes us money: open invoices with something left to pay and a due date before
+    today, summed per customer (Stripe's customer id and `customer_name`), with totals, four age brackets and the
+    oldest due date. Sums in the account's default currency; invoices in another currency are counted in
+    `notInBaseCurrency`.
+  - Both read at most 20 pages of 100 and say `complete: false` past that. Only sums, counts, dates, the customer id
+    and name leave the server: no lines, e-mails, addresses or card details. They read `GET /v1/account` for the
+    default currency and time zone; a key that may not read it gets Europe/Copenhagen (and, for overdue invoices, no
+    currency: `currency` is null and every overdue invoice is counted in `notInBaseCurrency`).
+- The MCP server now declares a tool's `outputSchema` when it has one. An answer that does not fit it is refused with a
+  fixed error, without the data, on the MCP path and in the gateway (checked there after redaction).
 - The package is not on npm: README and server.json no longer offer `npx`; install from the tarball on the GitHub
   release. `release.yml` attaches the tarball to a release for the tag and skips npm and the MCP Registry until the
   repository variable `NPM_PUBLISH` is `true`.

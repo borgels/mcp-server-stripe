@@ -8,7 +8,7 @@ Every tool the server offers, how changes are sent, and what the server never do
 
 ## Tool list
 
-All tools take Stripe ids as they appear in Stripe (`cus_…`, `pi_…`, `in_…`). Amounts are integers in minor units (125.50 DKK is `12550`) with a lower-case ISO 4217 currency code; dates in filters are `YYYY-MM-DD` (UTC, both days included). Lists return `{ data, hasMore, nextStartingAfter }`; give `nextStartingAfter` as `startingAfter` for the next page. Stripe's objects are returned as Stripe gives them.
+All tools take Stripe ids as they appear in Stripe (`cus_…`, `pi_…`, `in_…`). Amounts are integers in minor units (125.50 DKK is `12550`) with a lower-case ISO 4217 currency code; dates in filters are `YYYY-MM-DD` (UTC, both days included). Lists return `{ data, hasMore, nextStartingAfter }`; give `nextStartingAfter` as `startingAfter` for the next page. Stripe's objects are returned as Stripe gives them. The two summing reads, `stripe_sales_by_day` and `stripe_overdue_by_customer`, are the exception: they answer in a fixed form (`outputSchema`) with amounts in the currency's main unit and an upper-case currency code, and dates in the account's time zone.
 
 ### Read
 
@@ -23,6 +23,8 @@ All tools take Stripe ids as they appear in Stripe (`cus_…`, `pi_…`, `in_…
 | `stripe_list_charges`, `stripe_get_charge` | Charges: amounts captured and refunded, card brand and last four digits, receipt link. |
 | `stripe_list_refunds`, `stripe_get_refund` | Refunds. |
 | `stripe_list_disputes`, `stripe_get_dispute` | Disputes and their evidence deadlines. |
+| `stripe_sales_by_day` | Sales per day (succeeded charges, gross) in the account's time zone, for up to 31 days, in a fixed answer form. |
+| `stripe_overdue_by_customer` | Overdue open invoices summed per customer, with age brackets, in a fixed answer form. |
 | `stripe_list_invoices`, `stripe_get_invoice`, `stripe_list_invoice_lines`, `stripe_list_invoice_items` | Invoices, their lines and pending invoice items. |
 | `stripe_list_credit_notes`, `stripe_get_credit_note`, `stripe_preview_credit_note` | Credit notes, and what one would look like before it is made. |
 | `stripe_list_subscriptions`, `stripe_get_subscription` | Subscriptions. |

@@ -65,6 +65,7 @@ export function fakeStripe(overrides: Record<string, Stub> = {}, state: { paymen
     }
     if (method === 'GET' && /^\/v1\/invoiceitems\/[^/]+$/.test(p)) return json({ id, object: 'invoiceitem', invoice: 'in_fake1' });
     if (method === 'GET' && /^\/v1\/disputes\/[^/]+$/.test(p)) return json({ id, object: 'dispute', status: 'needs_response' });
+    if (method === 'GET' && p === '/v1/account') return json({ id: 'acct_fake1', object: 'account', default_currency: 'dkk' });
     if (method === 'GET' && (p.endsWith('/search') || !/^\/v1\/[a-z_]+\/[^/]+$/.test(p) || p.endsWith('/lines') || p.endsWith('/line_items'))) {
       if (p !== '/v1/balance' && p !== '/v1/credit_notes/preview') return json({ object: 'list', data: [{ id: 'obj_1' }], has_more: false });
     }

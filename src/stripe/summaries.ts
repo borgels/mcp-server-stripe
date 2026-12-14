@@ -140,20 +140,27 @@ export interface AccountSettings {
  * (403, or 404 for some keys), neither is known: the time zone is then Europe/Copenhagen and the currency null.
  */
 export async function readAccount(client: UpstreamClient): Promise<AccountSettings> {
+  let answer: unknown;
   try {
-    const account = asObject(await client.get('/v1/account'));
-    const timeZone = asObject(asObject(account.settings).dashboard).timezone;
-    return {
-      currency: currencyOf(account.default_currency) ?? null,
-      timeZone: isTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE,
-    };
+    answer = await client.get('/v1/account');
   } catch (error) {
     if (error instanceof StripeHttpError && (error.status === 403 || error.status === 404)) {
       return { currency: null, timeZone: DEFAULT_TIME_ZONE };
     }
     throw error;
   }
+  // An answer that is not an account is an error, never "nothing known": that would move days and drop sums.
+  const account = asObject(answer);
+  if (account.object !== 'account' || typeof account.id !== 'string') throw new Error(NOT_AN_ACCOUNT);
+  const timeZone = asObject(asObject(account.settings).dashboard).timezone;
+  return {
+    currency: currencyOf(account.default_currency) ?? null,
+    timeZone: isTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE,
+  };
 }
+
+/** When Stripe's answer to GET /v1/account is not an account: nothing is summed. */
+export const NOT_AN_ACCOUNT = 'Stripe gave an answer about the account that is not an account, so nothing was summed. Try again in a moment.';
 
 /** When Stripe's answer to a list request is not a list: nothing is summed. */
 export const NOT_A_LIST = 'Stripe gave an answer that is not a list, so nothing was summed. Try again in a moment.';
@@ -222,12 +229,23 @@ export function salesSpan(
   return { fromDate: from, toDate: to };
 }
 
-/** The amount a succeeded charge sold for: what was captured (all of it for a full capture), refunds not taken off. */
+const nonNegative = (value: unknown): number | undefined => {
+  const n = wholeNumber(value);
+  return n !== undefined && n >= 0 ? n : undefined;
+};
+
+/**
+ * The amount a succeeded charge sold for: what was captured (all of it for a full capture), refunds not taken off.
+ * undefined for a charge that is not a sale. A sale whose amount cannot be read is an error, never a sale left out
+ * or another amount guessed: amount is used only when amount_captured is absent altogether.
+ */
 function soldAmount(charge: Record<string, unknown>): number | undefined {
   if (charge.status !== 'succeeded' || charge.captured === false) return undefined;
-  const captured = wholeNumber(charge.amount_captured);
-  const amount = captured !== undefined && captured >= 0 ? captured : wholeNumber(charge.amount);
-  return amount !== undefined && amount >= 0 ? amount : undefined;
+  const amount = charge.amount_captured === undefined
+    ? nonNegative(charge.amount)
+    : nonNegative(charge.amount_captured);
+  if (amount === undefined) throw new Error(UNREADABLE_ROW);
+  return amount;
 }
 
 /**
@@ -374,6 +392,8 @@ export function overdueByCustomer(
     const currency = currencyOf(invoice.currency);
     // An open invoice without an amount left or a currency cannot be counted honestly: an error, never left out.
     if (remaining === undefined || currency === undefined) throw new Error(UNREADABLE_ROW);
+    // No due date (null) is not overdue; a due date that is missing or cannot be read is an error, never left out.
+    if (invoice.due_date !== null && due === undefined) throw new Error(UNREADABLE_ROW);
     if (remaining <= 0 || due === undefined) continue;
     const dueDate = localDate(due, options.timeZone);
     if (dueDate >= options.today) continue;

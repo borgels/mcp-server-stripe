@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- `stripe_sales_by_day` and `stripe_overdue_by_customer` give an error instead of a sum when Stripe's answer cannot
+  be read: a sale whose captured amount is not a whole number (the charge's `amount` is used only when
+  `amount_captured` is absent), an open invoice whose due date is missing or not a time (`null`, no due date, is still not overdue), or an answer from `GET /v1/account`
+  that is not an account. Before, such a sale or invoice was left out of a `complete` answer, and such an account
+  answer was taken as "no currency or time zone known".
+
 ## 0.2.0
 
 - Two summing reads with a fixed answer form (`outputSchema`, and the answer as `structuredContent` and as JSON in

@@ -409,6 +409,7 @@ describe('through the gateway', () => {
     expect(() => salesByDay([charge('ch_1', 100, when, { amount: undefined, amount_captured: undefined })], sales)).toThrow(UNREADABLE_ROW);
     expect(() => salesByDay([charge('ch_1', 100, when, { amount_captured: 'x' })], sales)).toThrow(UNREADABLE_ROW);
     expect(() => salesByDay([charge('ch_1', 100, when, { amount_captured: -1 })], sales)).toThrow(UNREADABLE_ROW);
+    expect(() => salesByDay([charge('ch_1', 100, when, { amount_captured: null })], sales)).toThrow(UNREADABLE_ROW);
     // Without amount_captured at all, the charge's amount is what was sold.
     expect(salesByDay([charge('ch_1', 100, when, { amount_captured: undefined })], sales).totals).toEqual({ amount: 1, count: 1 });
     // A charge that is not a sale is still left out, whatever its amount.
@@ -421,7 +422,7 @@ describe('through the gateway', () => {
   });
 
   it('gives an error, not unknown settings, when the account answer is not an account', async () => {
-    for (const body of ['text', null, { object: 'something_else' }]) {
+    for (const body of ['text', null, { object: 'something_else' }, { id: 'ch_1', object: 'charge' }]) {
       const fetchImpl = fakeApi({ 'GET /v1/account': () => ({ body }), 'GET /v1/charges': () => ({ body: { object: 'list', has_more: false, data: [] } }) });
       const result = await gatewayFor(fetchImpl).callTool('sales_by_day', {});
       expect(result.isError).toBe(true);

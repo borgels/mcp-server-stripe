@@ -685,6 +685,7 @@ export const FIXED_CORPUS: readonly string[] = [
   "] is not a known tool.",
   "a value of ",
   "abandoned",
+  "account",
   "active",
   "adjustment",
   "allowAnyOrigin",

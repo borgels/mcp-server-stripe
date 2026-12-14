@@ -151,7 +151,7 @@ export async function readAccount(client: UpstreamClient): Promise<AccountSettin
   }
   // An answer that is not an account is an error, never "nothing known": that would move days and drop sums.
   const account = asObject(answer);
-  if (typeof account.id !== 'string') throw new Error(NOT_AN_ACCOUNT);
+  if (account.object !== 'account' || typeof account.id !== 'string') throw new Error(NOT_AN_ACCOUNT);
   const timeZone = asObject(asObject(account.settings).dashboard).timezone;
   return {
     currency: currencyOf(account.default_currency) ?? null,
@@ -241,7 +241,7 @@ const nonNegative = (value: unknown): number | undefined => {
  */
 function soldAmount(charge: Record<string, unknown>): number | undefined {
   if (charge.status !== 'succeeded' || charge.captured === false) return undefined;
-  const amount = charge.amount_captured === undefined || charge.amount_captured === null
+  const amount = charge.amount_captured === undefined
     ? nonNegative(charge.amount)
     : nonNegative(charge.amount_captured);
   if (amount === undefined) throw new Error(UNREADABLE_ROW);

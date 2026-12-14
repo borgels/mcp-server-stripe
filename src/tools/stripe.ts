@@ -1946,9 +1946,9 @@ export function compactJson(data: unknown): string {
   return JSON.stringify(data ?? null);
 }
 
-/** In front of an answer that did not fit the tool's fixed form: the call went through, the data is below as text. */
+/** In place of an answer that did not fit the tool's fixed form: the call went through, the data is not given. */
 export const OUTPUT_NOT_IN_FORM_NOTE =
-  "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.";
+  "The call succeeded, but the answer did not match the tool's declared output form, so it is not given. Do not repeat the call.";
 
 /** The MCP result of a successful call: Stripe's data as compact JSON, with a note that it is data. */
 export function mcpToolResult(tool: ToolDefinition, data: unknown) {
@@ -1958,7 +1958,7 @@ export function mcpToolResult(tool: ToolDefinition, data: unknown) {
   }
   if (!tool.outputSchema) return { content };
   if (!tool.outputSchema.safeParse(data).success) {
-    return { isError: true, content: [{ type: 'text' as const, text: OUTPUT_NOT_IN_FORM_NOTE }, ...content] };
+    return { isError: true, content: [{ type: 'text' as const, text: OUTPUT_NOT_IN_FORM_NOTE }] };
   }
   return { content, structuredContent: data as Record<string, unknown> };
 }

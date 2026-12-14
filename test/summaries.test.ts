@@ -4,7 +4,7 @@
 import { Ajv } from 'ajv';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createStripeGateway, GATEWAY_OUTPUT_NOT_IN_FORM, stripeGatewayTools, stripeToolCatalog } from '../src/gateway.js';
-import { findTool } from '../src/tools/stripe.js';
+import { findTool, OUTPUT_NOT_IN_FORM_NOTE } from '../src/tools/stripe.js';
 import {
   overdueByCustomer,
   salesByDay,
@@ -354,6 +354,21 @@ describe('through the gateway', () => {
       expect(result.structuredContent).toBeUndefined();
       expect(JSON.stringify(result.content)).toContain(GATEWAY_OUTPUT_NOT_IN_FORM);
       expect(JSON.stringify(result.content)).not.toContain('not in the form');
+    } finally {
+      tool.handler = handler;
+    }
+  });
+
+  it('gives neither structured content nor the data on the MCP path when the answer does not fit the form', async () => {
+    const tool = findTool('stripe_sales_by_day')!;
+    const handler = tool.handler;
+    tool.handler = async () => ({ currency: 'DKK', extra: 'not in the form' });
+    try {
+      const { mcpClient } = await connect();
+      const result = await mcpClient.callTool({ name: 'stripe_sales_by_day', arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(texts(result)).toEqual([OUTPUT_NOT_IN_FORM_NOTE]);
     } finally {
       tool.handler = handler;
     }

@@ -568,7 +568,6 @@ export const FIXED_CORPUS: readonly string[] = [
   "The account balance per currency: available, pending and reserved amounts in minor units.",
   "The balance transaction id (txn_...).",
   "The billing address.",
-  "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.",
   "The call succeeded, but the answer did not match the tool's declared output form, so it is not given. Do not repeat the call.",
   "The carrier.",
   "The charge id (ch_... or py_...), instead of the payment.",

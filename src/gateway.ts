@@ -430,8 +430,11 @@ function buildGateway(options: StripeGatewayOptions, apiKey: string) {
           result => {
             // The data also goes into the text, built from this final, redacted copy, so the sink check covers it.
             const final = withDataInText(
-              withFailureInForm(
-                JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
+              inOutputForm(
+                toolName,
+                withFailureInForm(
+                  JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
+                ),
               ),
             );
             if (!leaksSecret(final, redactor)) return final;
@@ -466,8 +469,6 @@ function buildGateway(options: StripeGatewayOptions, apiKey: string) {
       }
 
       const data = await executeTool(tool, client, parsed.data as Record<string, unknown>, context ?? undefined);
-      // A tool with a fixed answer form gives its data only in that form: a host checks structuredContent against it.
-      if (tool.outputSchema && !tool.outputSchema.safeParse(data).success) return errorResult(GATEWAY_OUTPUT_NOT_IN_FORM);
       const text = tool.returnsUpstreamContent ? `${tool.summary} ${UNTRUSTED_CONTENT_NOTE}` : tool.summary;
       return jsonResult(text, data);
     } catch (error) {
@@ -476,6 +477,18 @@ function buildGateway(options: StripeGatewayOptions, apiKey: string) {
       return isOutcomeUnknown(error) ? { ...result, outcomeUnknown: true } : result;
     }
   }
+}
+
+/**
+ * A tool with a fixed answer form gives its data only in that form, checked on the final, redacted copy (redaction can
+ * change a value): an answer that does not fit is replaced by a fixed error without the data.
+ */
+function inOutputForm(toolName: string, result: GatewayToolResult): GatewayToolResult {
+  if (result.isError || result.structuredContent === undefined) return result;
+  const name = typeof toolName === 'string' ? toolName.trim() : '';
+  const tool = name ? findTool(`${TOOL_PREFIX}${stripPrefix(name)}`) : undefined;
+  if (!tool?.outputSchema || tool.outputSchema.safeParse(result.structuredContent).success) return result;
+  return errorResult(GATEWAY_OUTPUT_NOT_IN_FORM);
 }
 
 /** The answer of a tool with a fixed form did not fit it; the data is not given (nothing was changed: these only read). */

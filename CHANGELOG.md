@@ -17,7 +17,8 @@
     and name leave the server: no lines, e-mails, addresses or card details. They read `GET /v1/account` for the
     default currency and time zone; a key that may not read it gets Europe/Copenhagen (and, for overdue invoices, no
     currency: `currency` is null and every overdue invoice is counted in `notInBaseCurrency`).
-- The MCP server now declares a tool's `outputSchema` when it has one.
+- The MCP server now declares a tool's `outputSchema` when it has one. An answer that does not fit it is refused with a
+  fixed error, without the data, on the MCP path and in the gateway (checked there after redaction).
 - The package is not on npm: README and server.json no longer offer `npx`; install from the tarball on the GitHub
   release. `release.yml` attaches the tarball to a release for the tag and skips npm and the MCP Registry until the
   repository variable `NPM_PUBLISH` is `true`.
